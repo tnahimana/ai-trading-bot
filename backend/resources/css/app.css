@@ -15,3 +15,7 @@
     --color-electric-500: #2563eb;
     --color-electric-400: #3b82f6;
 }
+
+.tabular-nums {
+    font-variant-numeric: tabular-nums;
+}

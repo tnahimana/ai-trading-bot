@@ -8,7 +8,7 @@
     @vite(['resources/css/app.css', 'resources/js/app.js'])
     @livewireStyles
 </head>
-<body class="bg-slate-50 text-slate-900 dark:bg-[#060b16] dark:text-slate-100 font-sans antialiased">
+<body class="bg-slate-50 text-slate-900 dark:bg-[#060b16] dark:text-slate-100 font-sans antialiased selection:bg-blue-500/30">
     @php
         $tradingMode = \Illuminate\Support\Facades\DB::table('bot_settings')
             ->where('setting_key', 'trading_mode')->value('setting_value') ?? 'paper';
@@ -19,11 +19,13 @@
         <!-- Sidebar -->
         <aside class="w-64 shrink-0 border-r border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] flex flex-col">
             <div class="h-16 px-5 flex items-center justify-between border-b border-slate-200 dark:border-[#1a2747]">
-                <div class="flex items-center gap-2.5">
-                    <div class="w-8 h-8 rounded-lg bg-blue-600 flex items-center justify-center font-bold text-white text-sm">N</div>
+                <div class="flex items-center gap-3">
+                    <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 shadow-lg shadow-blue-600/25 flex items-center justify-center font-bold text-white text-sm">
+                        N
+                    </div>
                     <div>
-                        <div class="font-bold tracking-tight text-sm">NEXUS AI TRADER</div>
-                        <div class="text-[10px] uppercase tracking-wider text-blue-400">Quant Spot Engine</div>
+                        <div class="font-bold tracking-tight text-sm leading-tight">NEXUS AI TRADER</div>
+                        <div class="text-[10px] uppercase tracking-widest text-blue-400 font-semibold">Quant Spot Engine</div>
                     </div>
                 </div>
             </div>
@@ -31,50 +33,62 @@
             <nav class="flex-1 p-3 space-y-1 text-sm">
                 @php
                     $navItems = [
-                        ['route' => 'dashboard.overview', 'label' => 'Overview'],
-                        ['route' => 'dashboard.terminal', 'label' => 'Live Trading Terminal'],
-                        ['route' => 'dashboard.ai-center', 'label' => 'AI Intelligence Center'],
-                        ['route' => 'dashboard.strategies', 'label' => 'Strategy Management'],
-                        ['route' => 'dashboard.backtesting', 'label' => 'Backtesting Laboratory'],
-                        ['route' => 'dashboard.risk', 'label' => 'Risk Management Center'],
-                        ['route' => 'dashboard.settings', 'label' => 'Settings & Security'],
+                        ['route' => 'dashboard.overview', 'label' => 'Overview', 'icon' => 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6'],
+                        ['route' => 'dashboard.terminal', 'label' => 'Live Trading Terminal', 'icon' => 'M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z'],
+                        ['route' => 'dashboard.ai-center', 'label' => 'AI Intelligence Center', 'icon' => 'M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z'],
+                        ['route' => 'dashboard.strategies', 'label' => 'Strategy Management', 'icon' => 'M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z'],
+                        ['route' => 'dashboard.backtesting', 'label' => 'Backtesting Laboratory', 'icon' => 'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z'],
+                        ['route' => 'dashboard.risk', 'label' => 'Risk Management Center', 'icon' => 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z'],
+                        ['route' => 'dashboard.settings', 'label' => 'Settings & Security', 'icon' => 'M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z'],
                     ];
                 @endphp
                 @foreach ($navItems as $item)
+                    @php $active = request()->routeIs($item['route']); @endphp
                     <a href="{{ route($item['route']) }}" wire:navigate
-                       class="flex items-center px-3 py-2.5 rounded-lg transition-colors {{ request()->routeIs($item['route']) ? 'bg-blue-600/15 text-blue-400 font-medium border border-blue-500/30' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#111b33]' }}">
-                        {{ $item['label'] }}
+                       class="flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all {{ $active ? 'bg-blue-600/15 text-blue-400 font-medium border border-blue-500/30 shadow-sm shadow-blue-500/10' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#111b33] hover:text-slate-900 dark:hover:text-slate-200' }}">
+                        <svg class="w-4 h-4 shrink-0 {{ $active ? 'text-blue-400' : 'text-slate-400' }}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.75">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="{{ $item['icon'] }}" />
+                        </svg>
+                        <span>{{ $item['label'] }}</span>
                     </a>
                 @endforeach
             </nav>
 
-            <div class="p-4 border-t border-slate-200 dark:border-[#1a2747] text-xs space-y-2">
+            <div class="p-4 border-t border-slate-200 dark:border-[#1a2747] text-xs space-y-3">
                 <div class="flex items-center justify-between">
                     <span class="text-slate-400">Theme</span>
                     <button @click="darkMode = !darkMode; localStorage.setItem('nexus_theme', darkMode ? 'dark' : 'light')"
-                            class="px-2.5 py-1 rounded bg-slate-200 dark:bg-[#111b33] text-slate-700 dark:text-slate-300">
+                            class="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] text-slate-700 dark:text-slate-300 transition">
                         <span x-text="darkMode ? 'Dark Navy' : 'Light'"></span>
                     </button>
                 </div>
                 @auth
-                    <form method="POST" action="{{ route('logout') }}">
-                        @csrf
-                        <button type="submit" class="w-full text-left text-rose-400 hover:text-rose-300 py-1">Sign Out ({{ auth()->user()->name }})</button>
-                    </form>
+                    <div class="pt-2 border-t border-slate-200 dark:border-[#1a2747] flex items-center justify-between">
+                        <div class="min-w-0">
+                            <div class="font-medium truncate text-slate-800 dark:text-slate-200">{{ auth()->user()->name }}</div>
+                            <div class="text-[10px] uppercase tracking-wider text-blue-400">{{ auth()->user()->role->value ?? auth()->user()->role }}</div>
+                        </div>
+                        <form method="POST" action="{{ route('logout') }}">
+                            @csrf
+                            <button type="submit" class="px-2 py-1 rounded bg-rose-500/10 text-rose-400 hover:bg-rose-500/20 text-[11px] font-medium">
+                                Exit
+                            </button>
+                        </form>
+                    </div>
                 @endauth
             </div>
         </aside>
 
         <!-- Main Content -->
-        <div class="flex-1 flex flex-col min-w-0">
-            <!-- Top Mode Banner -->
-            <header class="h-14 px-6 border-b border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] flex items-center justify-between">
+        <div class="flex-1 flex flex-col min-w-0 bg-[radial-gradient(ellipse_at_top_right,_rgba(37,99,235,0.08),_transparent_45%)]">
+            <header class="h-14 px-6 border-b border-slate-200 dark:border-[#1a2747] bg-white/80 dark:bg-[#0b1222]/85 backdrop-blur flex items-center justify-between">
                 <div class="flex items-center gap-3">
-                    <span class="px-2.5 py-1 rounded-full text-xs font-semibold uppercase tracking-wide {{ $isSimulated ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30' : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' }}">
+                    <span class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold uppercase tracking-wide {{ $isSimulated ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30' : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' }}">
+                        <span class="w-1.5 h-1.5 rounded-full {{ $isSimulated ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400 animate-pulse' }}"></span>
                         {{ strtoupper($tradingMode) }} MODE {{ $isSimulated ? '(SIMULATED — NO REAL FUNDS)' : '(LIVE)' }}
                     </span>
                 </div>
-                <div class="text-xs text-slate-400 font-mono">
+                <div class="text-xs text-slate-400 font-mono tabular-nums">
                     UTC {{ now()->utc()->format('Y-m-d H:i') }}
                 </div>
             </header>
