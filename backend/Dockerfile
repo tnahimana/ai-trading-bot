@@ -12,7 +12,11 @@ RUN apk add --no-cache \
     mysql-client \
     nodejs \
     npm \
-    && docker-php-ext-install pdo_mysql mbstring bcmath intl zip pcntl
+    $PHPIZE_DEPS \
+    && docker-php-ext-install pdo_mysql mbstring bcmath intl zip pcntl \
+    && pecl install redis \
+    && docker-php-ext-enable redis \
+    && apk del $PHPIZE_DEPS
 
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
