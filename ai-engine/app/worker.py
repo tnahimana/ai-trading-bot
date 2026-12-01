@@ -246,7 +246,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
 
                     cur.execute(
                         """INSERT INTO trading_signals
-                           (idempotency_key, trading_pair_id, strategy_id, trading_mode, signal, market_regime, confidence, expected_net_return, estimated_downside_risk, entry_price, stop_loss_price, take_profit_price, suggested_position_size, technical_indicators, explanation, status, expires_at, created_at, updated_at)
+                           (idempotency_key, trading_pair_id, strategy_id, trading_mode, `signal`, market_regime, confidence, expected_net_return, estimated_downside_risk, entry_price, stop_loss_price, take_profit_price, suggested_position_size, technical_indicators, explanation, status, expires_at, created_at, updated_at)
                            VALUES (%s, %s, %s, %s, 'BUY', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'executed', %s, %s, %s)""",
                         (c_oid, p_id, strat_id, mode_str, regime.value, float(decision.confidence), float(decision.expected_net_return), float(decision.estimated_downside_risk), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(approval.position_qty), json.dumps(decision.indicators), decision.explanation, now_str, now_str, now_str),
                     )
