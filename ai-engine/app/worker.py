@@ -1,7 +1,289 @@
 import asyncio
+import json
+import os
 import signal
-from app.core.config import settings
+import uuid
+from datetime import datetime, timezone
+from decimal import Decimal
+import httpx
+import pandas as pd
+import pymysql
+
+from app.core.config import TradingMode, settings
 from app.core.logging import configure_logging, logger
+from app.indicators.technical import compute_all_indicators
+from app.regimes.classifier import RegimeClassifier
+from app.risk.engine import PortfolioState, RiskEngine, RiskPolicy
+from app.strategies.base import SignalType
+from app.strategies.baseline import AdaptiveStrategySelector
+
+
+def _connect_db():
+    return pymysql.connect(
+        host=os.environ.get("DB_HOST", settings.db_host),
+        port=int(os.environ.get("DB_PORT", settings.db_port)),
+        user=os.environ.get("DB_USERNAME", settings.db_username),
+        password=os.environ.get("DB_PASSWORD", settings.db_password),
+        database=os.environ.get("DB_DATABASE", settings.db_database),
+        autocommit=False,
+    )
+
+
+def evaluate_sl_tp_exit(
+    current_price: Decimal,
+    stop_loss_price: Decimal,
+    take_profit_price: Decimal,
+) -> str | None:
+    """Return exit reason if stop-loss or take-profit is triggered, else None."""
+    if stop_loss_price > Decimal("0") and current_price <= stop_loss_price:
+        return "stop_loss"
+    if take_profit_price > Decimal("0") and current_price >= take_profit_price:
+        return "take_profit"
+    return None
+
+
+async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
+    conn = _connect_db()
+    cur = conn.cursor()
+    now = datetime.now(timezone.utc)
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+
+    try:
+        cur.execute("SELECT setting_key, setting_value FROM bot_settings")
+        bot_cfg = dict(cur.fetchall())
+        mode_str = bot_cfg.get("trading_mode", "paper")
+        live_flag = bot_cfg.get("live_trading_enabled", "false") == "true"
+
+        if mode_str == TradingMode.LIVE.value and not (live_flag and settings.is_live_allowed):
+            logger.warning("worker_live_blocked", mode=mode_str, live_flag=live_flag)
+            return
+
+        cur.execute(
+            """SELECT risk_per_trade_pct, max_risk_per_trade_pct, max_daily_loss_pct,
+                      max_weekly_loss_pct, max_portfolio_drawdown_pct,
+                      max_simultaneous_positions, max_asset_allocation_pct,
+                      min_reward_to_risk_ratio, consecutive_loss_limit,
+                      cooldown_minutes, stale_data_max_seconds, emergency_stop_active
+               FROM risk_settings WHERE is_active = 1 LIMIT 1"""
+        )
+        r_row = cur.fetchone()
+        if not r_row:
+            return
+
+        emergency_stop = bool(r_row[11])
+        policy = RiskPolicy(
+            risk_per_trade_pct=Decimal(str(r_row[0])) / Decimal("100"),
+            max_risk_per_trade_pct=Decimal(str(r_row[1])) / Decimal("100"),
+            max_daily_loss_pct=Decimal(str(r_row[2])) / Decimal("100"),
+            max_weekly_loss_pct=Decimal(str(r_row[3])) / Decimal("100"),
+            max_portfolio_drawdown_pct=Decimal(str(r_row[4])) / Decimal("100"),
+            max_simultaneous_positions=int(r_row[5]),
+            max_asset_allocation_pct=Decimal(str(r_row[6])) / Decimal("100"),
+            min_reward_to_risk_ratio=Decimal(str(r_row[7])),
+            consecutive_loss_limit=int(r_row[8]),
+            cooldown_minutes=int(r_row[9]),
+            stale_data_max_seconds=int(r_row[10]),
+        )
+
+        cur.execute("SELECT id, symbol, exchange_symbol FROM trading_pairs WHERE is_active = 1")
+        pairs = cur.fetchall()
+
+        classifier = RegimeClassifier()
+        selector = AdaptiveStrategySelector()
+        risk_engine = RiskEngine(policy=policy)
+
+        latest_prices: dict[int, Decimal] = {}
+        pair_data: list[tuple[int, str, pd.DataFrame]] = []
+
+        # 1. Ingest latest 1h candles & classify market regimes
+        for pair_id, symbol, ex_symbol in pairs:
+            resp = await http.get(
+                "https://data-api.binance.vision/api/v3/klines",
+                params={"symbol": ex_symbol, "interval": "1h", "limit": 250},
+            )
+            if resp.status_code != 200:
+                continue
+            ohlcv = resp.json()
+            if len(ohlcv) < 60:
+                continue
+
+            rows = [
+                (
+                    pair_id, "1h",
+                    datetime.fromtimestamp(int(k[0]) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                    float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), float(k[7]), int(k[8]),
+                )
+                for k in ohlcv
+            ]
+            cur.executemany(
+                """INSERT INTO market_candles
+                   (trading_pair_id, timeframe, open_time, open, high, low, close, volume, quote_volume, trades_count)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                   ON DUPLICATE KEY UPDATE high=VALUES(high), low=VALUES(low), close=VALUES(close), volume=VALUES(volume)""",
+                rows,
+            )
+
+            df_raw = pd.DataFrame(
+                [(float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])) for k in ohlcv],
+                columns=["open", "high", "low", "close", "volume"],
+            )
+            df_ind = compute_all_indicators(df_raw)
+            latest_prices[pair_id] = Decimal(str(round(float(df_ind.iloc[-1]["close"]), 8)))
+            pair_data.append((pair_id, symbol, df_ind))
+
+            assessment = classifier.classify(df_ind)
+            cur.execute(
+                """INSERT INTO market_regimes
+                   (trading_pair_id, timeframe, regime, confidence, volatility_score, trend_strength, diagnostics, detected_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                (pair_id, "1h", assessment.regime.value, float(assessment.confidence), float(assessment.volatility_score), float(assessment.trend_strength), json.dumps({"reason": assessment.reason}), now_str),
+            )
+
+        # 2. Monitor open positions: update unrealized PnL and trigger SL/TP exits
+        cur.execute(
+            """SELECT p.id, p.exchange_account_id, p.trading_pair_id, p.strategy_id,
+                      p.quantity, p.entry_price, p.stop_loss_price, p.take_profit_price,
+                      p.fees_paid, p.opened_at, tp.symbol
+               FROM positions p
+               JOIN trading_pairs tp ON p.trading_pair_id = tp.id
+               WHERE p.trading_mode = %s AND p.status = 'open'""",
+            (mode_str,),
+        )
+        open_positions = cur.fetchall()
+        open_symbols: list[str] = []
+        total_unrealized = Decimal("0")
+        allocated_usdt = Decimal("0")
+
+        for pos in open_positions:
+            pos_id, acc_id, p_id, strat_id, qty_raw, entry_raw, sl_raw, tp_raw, fees_raw, opened_at, sym = pos
+            cur_px = latest_prices.get(p_id)
+            if cur_px is None:
+                open_symbols.append(sym)
+                continue
+
+            qty = Decimal(str(qty_raw))
+            entry_px = Decimal(str(entry_raw))
+            sl_px = Decimal(str(sl_raw))
+            tp_px = Decimal(str(tp_raw))
+            unrealized = (cur_px - entry_px) * qty
+
+            exit_reason = evaluate_sl_tp_exit(cur_px, sl_px, tp_px)
+            if exit_reason is not None and mode_str == TradingMode.PAPER.value:
+                exit_px = (cur_px * Decimal("0.9995")).quantize(Decimal("0.00000001"))
+                exit_fee = (exit_px * qty * Decimal("0.001")).quantize(Decimal("0.00000001"))
+                total_fees = Decimal(str(fees_raw)) + exit_fee
+                gross_pnl = (exit_px - entry_px) * qty
+                net_pnl = gross_pnl - total_fees
+                ret_pct = (net_pnl / (entry_px * qty) * Decimal("100")) if entry_px > 0 else Decimal("0")
+                c_oid = str(uuid.uuid4())
+
+                cur.execute(
+                    """INSERT INTO trade_orders
+                       (client_order_id, exchange_order_id, exchange_account_id, trading_pair_id, trading_mode, side, order_type, status, requested_qty, filled_qty, avg_fill_price, total_fee, submitted_at, reconciled_at, created_at, updated_at)
+                       VALUES (%s, %s, %s, %s, %s, 'SELL', 'MARKET', 'filled', %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (c_oid, f"paper-exit-{c_oid[:10]}", acc_id, p_id, mode_str, float(qty), float(qty), float(exit_px), float(total_fees), now_str, now_str, now_str, now_str),
+                )
+                cur.execute(
+                    """UPDATE positions SET status='closed', current_price=%s, realized_pnl=%s, unrealized_pnl=0, fees_paid=%s, closed_at=%s, updated_at=%s WHERE id=%s""",
+                    (float(exit_px), float(net_pnl), float(total_fees), now_str, now_str, pos_id),
+                )
+                cur.execute(
+                    """INSERT INTO trades
+                       (position_id, trading_pair_id, strategy_id, trading_mode, entry_price, exit_price, quantity, gross_pnl, total_fees, net_pnl, return_pct, exit_reason, opened_at, closed_at, created_at, updated_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (pos_id, p_id, strat_id, mode_str, float(entry_px), float(exit_px), float(qty), float(gross_pnl), float(total_fees), float(net_pnl), float(ret_pct), exit_reason, opened_at, now_str, now_str, now_str),
+                )
+                logger.info("worker_position_closed", symbol=sym, exit_reason=exit_reason, net_pnl=str(net_pnl))
+            else:
+                open_symbols.append(sym)
+                total_unrealized += unrealized
+                allocated_usdt += cur_px * qty
+                cur.execute(
+                    "UPDATE positions SET current_price=%s, unrealized_pnl=%s, updated_at=%s WHERE id=%s",
+                    (float(cur_px), float(unrealized), now_str, pos_id),
+                )
+
+        # 3. Evaluate new entries in Paper Mode if not halted
+        cur.execute("SELECT COALESCE(SUM(net_pnl), 0) FROM trades WHERE trading_mode=%s", (mode_str,))
+        realized_cum = Decimal(str(cur.fetchone()[0] or 0))
+        base_equity = Decimal("10000.0") + realized_cum + total_unrealized
+        avail_balance = max(Decimal("0"), base_equity - allocated_usdt)
+
+        if not emergency_stop and mode_str == TradingMode.PAPER.value:
+            portfolio = PortfolioState(
+                total_equity_usdt=base_equity,
+                available_balance_usdt=avail_balance,
+                peak_equity_usdt=max(Decimal("10000.0"), base_equity),
+                daily_pnl_usdt=Decimal("0"),
+                weekly_pnl_usdt=Decimal("0"),
+                open_positions_symbols=open_symbols,
+                emergency_stop_active=emergency_stop,
+            )
+
+            cur.execute("SELECT id FROM exchange_accounts WHERE is_active=1 ORDER BY id ASC LIMIT 1")
+            acc_row = cur.fetchone()
+            acc_id = acc_row[0] if acc_row else None
+
+            if acc_id is not None:
+                for p_id, sym, df_ind in pair_data:
+                    if sym in open_symbols:
+                        continue
+                    regime = classifier.classify(df_ind).regime
+                    decision = selector.select(sym, df_ind, regime)
+                    if decision.signal != SignalType.BUY:
+                        continue
+
+                    approval = risk_engine.evaluate_entry(decision, portfolio, now, now)
+                    if not approval.approved:
+                        continue
+
+                    cur.execute("SELECT id FROM strategies WHERE code=%s LIMIT 1", (decision.strategy_code,))
+                    s_row = cur.fetchone()
+                    strat_id = s_row[0] if s_row else None
+                    c_oid = str(uuid.uuid4())
+                    fill_px = (decision.entry_price * Decimal("1.0005")).quantize(Decimal("0.00000001"))
+                    fee = (fill_px * approval.position_qty * Decimal("0.001")).quantize(Decimal("0.00000001"))
+
+                    cur.execute(
+                        """INSERT INTO trading_signals
+                           (idempotency_key, trading_pair_id, strategy_id, trading_mode, signal, market_regime, confidence, expected_net_return, estimated_downside_risk, entry_price, stop_loss_price, take_profit_price, suggested_position_size, technical_indicators, explanation, status, expires_at, created_at, updated_at)
+                           VALUES (%s, %s, %s, %s, 'BUY', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'executed', %s, %s, %s)""",
+                        (c_oid, p_id, strat_id, mode_str, regime.value, float(decision.confidence), float(decision.expected_net_return), float(decision.estimated_downside_risk), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(approval.position_qty), json.dumps(decision.indicators), decision.explanation, now_str, now_str, now_str),
+                    )
+                    sig_id = cur.lastrowid
+                    cur.execute(
+                        """INSERT INTO trade_orders
+                           (client_order_id, exchange_order_id, exchange_account_id, trading_pair_id, trading_signal_id, trading_mode, side, order_type, status, requested_qty, filled_qty, avg_fill_price, total_fee, submitted_at, reconciled_at, created_at, updated_at)
+                           VALUES (%s, %s, %s, %s, %s, %s, 'BUY', 'MARKET', 'filled', %s, %s, %s, %s, %s, %s, %s, %s)""",
+                        (c_oid, f"paper-{c_oid[:12]}", acc_id, p_id, sig_id, mode_str, float(approval.position_qty), float(approval.position_qty), float(fill_px), float(fee), now_str, now_str, now_str, now_str),
+                    )
+                    cur.execute(
+                        """INSERT INTO positions
+                           (exchange_account_id, trading_pair_id, strategy_id, trading_mode, status, quantity, entry_price, current_price, stop_loss_price, take_profit_price, fees_paid, opened_at, created_at, updated_at)
+                           VALUES (%s, %s, %s, %s, 'open', %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                        (acc_id, p_id, strat_id, mode_str, float(approval.position_qty), float(fill_px), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(fee), now_str, now_str, now_str),
+                    )
+                    open_symbols.append(sym)
+                    logger.info("worker_paper_entry", symbol=sym, qty=str(approval.position_qty), price=str(fill_px))
+
+        # 4. Record portfolio snapshot
+        cur.execute("SELECT id FROM exchange_accounts WHERE is_active=1 ORDER BY id ASC LIMIT 1")
+        snap_acc = cur.fetchone()
+        if snap_acc:
+            cur.execute(
+                """INSERT INTO portfolio_snapshots
+                   (exchange_account_id, trading_mode, total_equity_usdt, available_balance_usdt, allocated_balance_usdt, unrealized_pnl, realized_pnl_cumulative, drawdown_pct, captured_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, 0, %s)""",
+                (snap_acc[0], mode_str, float(base_equity), float(avail_balance), float(allocated_usdt), float(total_unrealized), float(realized_cum), now_str),
+            )
+
+        conn.commit()
+    except Exception as exc:
+        conn.rollback()
+        logger.error("worker_cycle_error", error=str(exc))
+    finally:
+        cur.close()
+        conn.close()
 
 
 async def main() -> None:
@@ -18,8 +300,13 @@ async def main() -> None:
         live_allowed=settings.is_live_allowed,
     )
 
-    while not stop_event.is_set():
-        await asyncio.sleep(5)
+    async with httpx.AsyncClient(timeout=15.0) as http:
+        while not stop_event.is_set():
+            await run_autonomous_cycle(http)
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=60.0)
+            except asyncio.TimeoutError:
+                pass
 
     logger.info("trading_worker_graceful_shutdown")
 
