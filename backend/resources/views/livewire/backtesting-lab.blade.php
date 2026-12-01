@@ -1,0 +1,88 @@
+<div class="space-y-6">
+    <h1 class="text-xl font-semibold tracking-tight">Backtesting Laboratory</h1>
+
+    @if ($statusMessage)
+        <div class="p-3 rounded-lg bg-blue-500/15 border border-blue-500/30 text-blue-300 text-xs">
+            {{ $statusMessage }}
+        </div>
+    @endif
+
+    <form wire:submit="launchBacktest" class="p-4 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
+        <div>
+            <label class="block text-xs text-slate-400 mb-1">Strategy</label>
+            <select wire:model="strategyId" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5 text-xs">
+                @foreach ($strategies as $s)
+                    <option value="{{ $s->id }}">{{ $s->name }}</option>
+                @endforeach
+            </select>
+        </div>
+        <div>
+            <label class="block text-xs text-slate-400 mb-1">Pair</label>
+            <select wire:model="pairId" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5 text-xs">
+                @foreach ($pairs as $p)
+                    <option value="{{ $p->id }}">{{ $p->symbol }}</option>
+                @endforeach
+            </select>
+        </div>
+        <div>
+            <label class="block text-xs text-slate-400 mb-1">Timeframe</label>
+            <select wire:model="timeframe" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5 text-xs">
+                @foreach (['15m', '1h', '4h', '1d'] as $tf)
+                    <option value="{{ $tf }}">{{ $tf }}</option>
+                @endforeach
+            </select>
+        </div>
+        <div>
+            <label class="block text-xs text-slate-400 mb-1">Capital (USDT)</label>
+            <input type="text" wire:model="initialCapital" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5 text-xs font-mono">
+        </div>
+        <div>
+            <label class="block text-xs text-slate-400 mb-1">Slippage (bps)</label>
+            <input type="text" wire:model="slippageBps" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5 text-xs font-mono">
+        </div>
+        <button type="submit" class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">
+            Run Backtest
+        </button>
+    </form>
+
+    <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
+        @if ($runs->isEmpty())
+            <p class="text-sm text-slate-400">No backtest runs executed yet. Select a strategy and pair above to run a realistic backtest.</p>
+        @else
+            <table class="w-full text-xs text-left">
+                <thead class="text-slate-400 border-b border-slate-200 dark:border-[#1a2747]">
+                    <tr>
+                        <th class="py-2">Strategy</th>
+                        <th class="py-2">Pair</th>
+                        <th class="py-2">TF</th>
+                        <th class="py-2">Trades</th>
+                        <th class="py-2">Net PnL</th>
+                        <th class="py-2">Sharpe</th>
+                        <th class="py-2">Max DD</th>
+                        <th class="py-2">Validated</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-200 dark:divide-[#1a2747]">
+                    @foreach ($runs as $run)
+                        <tr>
+                            <td class="py-2 font-medium">{{ $run->strategy_name }}</td>
+                            <td class="py-2">{{ $run->symbol }}</td>
+                            <td class="py-2 font-mono">{{ $run->timeframe }}</td>
+                            <td class="py-2 font-mono">{{ $run->total_trades ?? 0 }}</td>
+                            <td class="py-2 font-mono {{ (float) ($run->net_profit ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">
+                                ${{ number_format((float) ($run->net_profit ?? 0), 2) }}
+                            </td>
+                            <td class="py-2 font-mono">{{ $run->sharpe_ratio ?? '-' }}</td>
+                            <td class="py-2 font-mono">{{ $run->max_drawdown_pct ?? '-' }}%</td>
+                            <td class="py-2">
+                                <span class="px-2 py-0.5 rounded {{ $run->passed_validation ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400' }}">
+                                    {{ $run->passed_validation ? 'Passed' : 'Rejected' }}
+                                </span>
+                            </td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        @endif
+    </div>
+</div>
