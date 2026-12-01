@@ -86,13 +86,26 @@ class ModelTrainer:
             base_model.fit(split.X_train, split.y_train)
 
             if calibrate and has_both_classes_val:
-                calibrated = CalibratedClassifierCV(FrozenEstimator(base_model), method="sigmoid")
-                calibrated.fit(split.X_val, split.y_val)
-                deployed_model = calibrated
+                try:
+                    calibrated = CalibratedClassifierCV(FrozenEstimator(base_model), method="sigmoid")
+                    calibrated.fit(split.X_val, split.y_val)
+                    deployed_model = calibrated
+                    probs = deployed_model.predict_proba(split.X_test)[:, 1]
+                except Exception:
+                    val_scores = np.log(
+                        np.clip(base_model.predict_proba(split.X_val)[:, 1], 1e-6, 1 - 1e-6)
+                        / (1 - np.clip(base_model.predict_proba(split.X_val)[:, 1], 1e-6, 1 - 1e-6))
+                    ).reshape(-1, 1)
+                    platt = LogisticRegression(max_iter=500).fit(val_scores, split.y_val)
+                    test_scores = np.log(
+                        np.clip(base_model.predict_proba(split.X_test)[:, 1], 1e-6, 1 - 1e-6)
+                        / (1 - np.clip(base_model.predict_proba(split.X_test)[:, 1], 1e-6, 1 - 1e-6))
+                    ).reshape(-1, 1)
+                    deployed_model = base_model
+                    probs = platt.predict_proba(test_scores)[:, 1]
             else:
                 deployed_model = base_model
-
-            probs = deployed_model.predict_proba(split.X_test)[:, 1]
+                probs = deployed_model.predict_proba(split.X_test)[:, 1]
             preds = (probs >= 0.5).astype(int)
 
             roc_auc = float(roc_auc_score(y_test, probs)) if has_both_classes_test else 0.5
