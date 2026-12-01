@@ -1,4 +1,4 @@
-<div class="space-y-6">
+<div class="space-y-6" wire:poll.10s>
     <div>
         <h1 class="text-xl font-semibold tracking-tight">AI Intelligence Center</h1>
         <p class="text-xs text-slate-400 mt-0.5">Model registry, chronological out-of-sample evaluation &amp; transparent decision rationales</p>

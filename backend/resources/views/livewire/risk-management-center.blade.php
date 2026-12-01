@@ -1,4 +1,4 @@
-<div class="space-y-6">
+<div class="space-y-6" wire:poll.5s>
     <div class="flex items-center justify-between">
         <h1 class="text-xl font-semibold tracking-tight">Risk Management Center</h1>
         <button wire:click="toggleEmergencyStop"

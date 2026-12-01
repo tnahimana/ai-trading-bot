@@ -85,7 +85,7 @@
         @endif
     </div>
 
-    <div class="p-4 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
+    <div class="p-4 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]" wire:poll.5s>
         <h2 class="text-sm font-semibold mb-3">Open Positions ({{ $openPositions->count() }})</h2>
         @if ($openPositions->isEmpty())
             <p class="text-xs text-slate-400">No open positions.</p>
@@ -109,7 +109,7 @@
         @endif
     </div>
 
-    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4" wire:poll.5s>
         <div class="p-4 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
             <h2 class="text-sm font-semibold mb-3">Recent AI Trading Signals</h2>
             @if ($recentSignals->isEmpty())
