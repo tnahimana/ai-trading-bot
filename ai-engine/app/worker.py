@@ -3,7 +3,7 @@ import json
 import os
 import signal
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import httpx
 import pandas as pd
@@ -40,6 +40,22 @@ def evaluate_sl_tp_exit(
     if take_profit_price > Decimal("0") and current_price >= take_profit_price:
         return "take_profit"
     return None
+
+
+def compute_trailing_stop(
+    entry_price: Decimal,
+    current_price: Decimal,
+    current_stop_loss: Decimal,
+    atr: Decimal,
+) -> Decimal:
+    """Ratchet stop-loss upward once price exceeds entry + 1.5 * ATR; never lower SL."""
+    if atr <= Decimal("0"):
+        return current_stop_loss
+    if current_price >= entry_price + Decimal("1.5") * atr:
+        breakeven_plus = entry_price + Decimal("0.5") * atr
+        trail = current_price - Decimal("1.5") * atr
+        return max(current_stop_loss, breakeven_plus, trail).quantize(Decimal("0.00000001"))
+    return current_stop_loss
 
 
 async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
@@ -93,6 +109,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
         risk_engine = RiskEngine(policy=policy)
 
         latest_prices: dict[int, Decimal] = {}
+        latest_atrs: dict[int, Decimal] = {}
         pair_data: list[tuple[int, str, pd.DataFrame]] = []
 
         # 1. Ingest latest 1h candles & classify market regimes
@@ -129,6 +146,8 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
             )
             df_ind = compute_all_indicators(df_raw)
             latest_prices[pair_id] = Decimal(str(round(float(df_ind.iloc[-1]["close"]), 8)))
+            atr_val = float(df_ind.iloc[-1].get("atr_14", 0) or 0)
+            latest_atrs[pair_id] = Decimal(str(round(atr_val, 8)))
             pair_data.append((pair_id, symbol, df_ind))
 
             assessment = classifier.classify(df_ind)
@@ -139,7 +158,17 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                 (pair_id, "1h", assessment.regime.value, float(assessment.confidence), float(assessment.volatility_score), float(assessment.trend_strength), json.dumps({"reason": assessment.reason}), now_str),
             )
 
-        # 2. Monitor open positions: update unrealized PnL and trigger SL/TP exits
+        # 2. Load per-symbol post-SL cooldowns (4 hours) to prevent instant re-entry churn
+        cooldown_cutoff = (now - timedelta(hours=4)).strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute(
+            """SELECT DISTINCT tp.symbol FROM trades t
+               JOIN trading_pairs tp ON t.trading_pair_id = tp.id
+               WHERE t.trading_mode = %s AND t.exit_reason = 'stop_loss' AND t.closed_at >= %s""",
+            (mode_str, cooldown_cutoff),
+        )
+        cooldown_symbols: set[str] = {r[0] for r in cur.fetchall()}
+
+        # 3. Monitor open positions: ratchet trailing stop, update unrealized PnL, trigger SL/TP
         cur.execute(
             """SELECT p.id, p.exchange_account_id, p.trading_pair_id, p.strategy_id,
                       p.quantity, p.entry_price, p.stop_loss_price, p.take_profit_price,
@@ -165,8 +194,16 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
             entry_px = Decimal(str(entry_raw))
             sl_px = Decimal(str(sl_raw))
             tp_px = Decimal(str(tp_raw))
-            unrealized = (cur_px - entry_px) * qty
 
+            new_sl = compute_trailing_stop(entry_px, cur_px, sl_px, latest_atrs.get(p_id, Decimal("0")))
+            if new_sl > sl_px:
+                sl_px = new_sl
+                cur.execute(
+                    "UPDATE positions SET stop_loss_price=%s, trailing_stop_price=%s, updated_at=%s WHERE id=%s",
+                    (float(sl_px), float(sl_px), now_str, pos_id),
+                )
+
+            unrealized = (cur_px - entry_px) * qty
             exit_reason = evaluate_sl_tp_exit(cur_px, sl_px, tp_px)
             if exit_reason is not None and mode_str == TradingMode.PAPER.value:
                 exit_px = (cur_px * Decimal("0.9995")).quantize(Decimal("0.00000001"))
@@ -193,6 +230,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                     (pos_id, p_id, strat_id, mode_str, float(entry_px), float(exit_px), float(qty), float(gross_pnl), float(total_fees), float(net_pnl), float(ret_pct), exit_reason, opened_at, now_str, now_str, now_str),
                 )
+                cooldown_symbols.add(sym)
                 logger.info("worker_position_closed", symbol=sym, exit_reason=exit_reason, net_pnl=str(net_pnl))
             else:
                 open_symbols.append(sym)
@@ -203,20 +241,44 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                     (float(cur_px), float(unrealized), now_str, pos_id),
                 )
 
-        # 3. Evaluate new entries in Paper Mode if not halted
+        # 4. Compute real daily/weekly PnL, peak equity, and consecutive-loss streak
         cur.execute("SELECT COALESCE(SUM(net_pnl), 0) FROM trades WHERE trading_mode=%s", (mode_str,))
         realized_cum = Decimal(str(cur.fetchone()[0] or 0))
         base_equity = Decimal("10000.0") + realized_cum + total_unrealized
         avail_balance = max(Decimal("0"), base_equity - allocated_usdt)
 
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
+        week_start = (now - timedelta(days=7)).strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute("SELECT COALESCE(SUM(net_pnl), 0) FROM trades WHERE trading_mode=%s AND closed_at >= %s", (mode_str, day_start))
+        daily_pnl = Decimal(str(cur.fetchone()[0] or 0))
+        cur.execute("SELECT COALESCE(SUM(net_pnl), 0) FROM trades WHERE trading_mode=%s AND closed_at >= %s", (mode_str, week_start))
+        weekly_pnl = Decimal(str(cur.fetchone()[0] or 0))
+
+        cur.execute("SELECT COALESCE(MAX(total_equity_usdt), 10000.0) FROM portfolio_snapshots WHERE trading_mode=%s", (mode_str,))
+        peak_equity = max(Decimal("10000.0"), Decimal(str(cur.fetchone()[0] or 10000.0)), base_equity)
+
+        cur.execute("SELECT net_pnl, closed_at FROM trades WHERE trading_mode=%s ORDER BY closed_at DESC LIMIT 20", (mode_str,))
+        consec_losses = 0
+        last_loss_utc: datetime | None = None
+        for t_pnl, t_closed in cur.fetchall():
+            if Decimal(str(t_pnl)) <= Decimal("0"):
+                consec_losses += 1
+                if last_loss_utc is None and t_closed is not None:
+                    last_loss_utc = t_closed.replace(tzinfo=timezone.utc) if t_closed.tzinfo is None else t_closed
+            else:
+                break
+
+        # 5. Evaluate new entries in Paper Mode if not halted or in cooldown
         if not emergency_stop and mode_str == TradingMode.PAPER.value:
             portfolio = PortfolioState(
                 total_equity_usdt=base_equity,
                 available_balance_usdt=avail_balance,
-                peak_equity_usdt=max(Decimal("10000.0"), base_equity),
-                daily_pnl_usdt=Decimal("0"),
-                weekly_pnl_usdt=Decimal("0"),
+                peak_equity_usdt=peak_equity,
+                daily_pnl_usdt=daily_pnl,
+                weekly_pnl_usdt=weekly_pnl,
                 open_positions_symbols=open_symbols,
+                consecutive_losses=consec_losses,
+                last_loss_utc=last_loss_utc,
                 emergency_stop_active=emergency_stop,
             )
 
@@ -226,7 +288,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
 
             if acc_id is not None:
                 for p_id, sym, df_ind in pair_data:
-                    if sym in open_symbols:
+                    if sym in open_symbols or sym in cooldown_symbols:
                         continue
                     regime = classifier.classify(df_ind).regime
                     decision = selector.select(sym, df_ind, regime)
@@ -266,15 +328,16 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                     open_symbols.append(sym)
                     logger.info("worker_paper_entry", symbol=sym, qty=str(approval.position_qty), price=str(fill_px))
 
-        # 4. Record portfolio snapshot
+        # 6. Record portfolio snapshot with real drawdown
+        dd_pct = ((peak_equity - base_equity) / peak_equity * Decimal("100")) if peak_equity > Decimal("0") and base_equity < peak_equity else Decimal("0")
         cur.execute("SELECT id FROM exchange_accounts WHERE is_active=1 ORDER BY id ASC LIMIT 1")
         snap_acc = cur.fetchone()
         if snap_acc:
             cur.execute(
                 """INSERT INTO portfolio_snapshots
                    (exchange_account_id, trading_mode, total_equity_usdt, available_balance_usdt, allocated_balance_usdt, unrealized_pnl, realized_pnl_cumulative, drawdown_pct, captured_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, 0, %s)""",
-                (snap_acc[0], mode_str, float(base_equity), float(avail_balance), float(allocated_usdt), float(total_unrealized), float(realized_cum), now_str),
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                (snap_acc[0], mode_str, float(base_equity), float(avail_balance), float(allocated_usdt), float(total_unrealized), float(realized_cum), float(dd_pct), now_str),
             )
 
         conn.commit()

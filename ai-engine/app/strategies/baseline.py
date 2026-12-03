@@ -103,9 +103,13 @@ class MeanReversionStrategy(BaseStrategy):
         rsi_val = float(last["rsi_14"])
         atr_val = float(last["atr_14"])
         bb_upper = float(last["bb_upper"])
+        ema_200 = float(last["ema_200"]) if pd.notna(last.get("ema_200")) else None
 
         indicators = {"bb_pct_b": round(pct_b, 4), "rsi_14": round(rsi_val, 2), "atr_14": round(atr_val, 4)}
         prob = ml_prob_positive if ml_prob_positive is not None else 0.60
+
+        if ema_200 is not None and float(price) < ema_200:
+            return self._hold(symbol, self.code, regime, price, "Macro filter: price below EMA200", indicators)
 
         if atr_val <= 0 or pct_b > 0.15 or rsi_val > 35.0 or prob < 0.55:
             return self._hold(symbol, self.code, regime, price, "Mean reversion oversold criteria not met", indicators)
@@ -158,8 +162,11 @@ class BreakoutStrategy(BaseStrategy):
         vol_z = float(last.get("volume_zscore_20", 0.0) or 0.0)
         atr_val = float(last["atr_14"])
         macd_hist = float(last["macd_hist"])
+        ema_200 = float(last["ema_200"]) if pd.notna(last.get("ema_200")) else None
 
         indicators = {"resistance_50": round(resistance, 4), "volume_zscore_20": round(vol_z, 2), "macd_hist": round(macd_hist, 4)}
+        if ema_200 is not None and float(price) < ema_200:
+            return self._hold(symbol, self.code, regime, price, "Macro filter: price below EMA200", indicators)
         if atr_val <= 0 or resistance <= 0 or float(price) <= resistance or vol_z < 1.5 or macd_hist <= 0:
             return self._hold(symbol, self.code, regime, price, "Breakout + volume expansion not confirmed", indicators)
 

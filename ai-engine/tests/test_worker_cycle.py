@@ -1,5 +1,10 @@
 from decimal import Decimal
-from app.worker import evaluate_sl_tp_exit
+import pandas as pd
+
+from app.regimes.classifier import MarketRegime
+from app.strategies.base import SignalType
+from app.strategies.baseline import MeanReversionStrategy
+from app.worker import compute_trailing_stop, evaluate_sl_tp_exit
 
 
 def test_worker_sl_tp_exit_evaluation():
@@ -11,3 +16,28 @@ def test_worker_sl_tp_exit_evaluation():
     assert evaluate_sl_tp_exit(Decimal("48500.00"), sl, tp) == "stop_loss"
     assert evaluate_sl_tp_exit(Decimal("52000.00"), sl, tp) == "take_profit"
     assert evaluate_sl_tp_exit(Decimal("52500.00"), sl, tp) == "take_profit"
+
+
+def test_trailing_stop_ratchets_up_only_when_in_profit():
+    entry = Decimal("50000.00")
+    initial_sl = Decimal("49000.00")
+    atr = Decimal("500.00")
+
+    # Below 1.5 * ATR profit -> SL unchanged
+    assert compute_trailing_stop(entry, Decimal("50500.00"), initial_sl, atr) == initial_sl
+
+    # Above 1.5 * ATR profit (+1000) -> ratchets to max(49000, 50250, 50250) = 50250
+    new_sl = compute_trailing_stop(entry, Decimal("51000.00"), initial_sl, atr)
+    assert new_sl == Decimal("50250.00000000")
+
+    # Price pulls back slightly -> SL never moves downward
+    assert compute_trailing_stop(entry, Decimal("50800.00"), new_sl, atr) == new_sl
+
+
+def test_mean_reversion_respects_ema200_macro_filter():
+    df = pd.DataFrame([
+        {"close": 45000.0, "bb_pct_b": 0.05, "rsi_14": 25.0, "atr_14": 500.0, "bb_upper": 47000.0, "ema_200": 50000.0}
+    ])
+    decision = MeanReversionStrategy().evaluate("BTC/USDT", df, MarketRegime.SIDEWAYS)
+    assert decision.signal == SignalType.HOLD
+    assert "ema200" in decision.explanation.lower()
