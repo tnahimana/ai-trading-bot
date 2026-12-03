@@ -1,5 +1,12 @@
 # Nexus AI Trader
 
+![Laravel 12](https://img.shields.io/badge/Laravel_12-FF2D20?style=flat-square&logo=laravel&logoColor=white)
+![Livewire 3](https://img.shields.io/badge/Livewire_3-FB70A9?style=flat-square&logo=livewire&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)
+![Python 3.12](https://img.shields.io/badge/Python_3.12-3776AB?style=flat-square&logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
+
 **Nexus AI Trader** is a production-oriented, AI-assisted Binance Spot trading platform built with **Laravel 12** (Management Plane) and **Python 3.12 / FastAPI** (Quantitative & AI Execution Plane).
 
 > [!IMPORTANT]
@@ -11,7 +18,7 @@
 - **AI Trading Engine (`ai-engine/`)**: Python 3.12, FastAPI, XGBoost, LightGBM, Scikit-learn, PyTorch, Pandas, NumPy, CCXT, Optuna, MLflow.
 - **Infrastructure (`infra/`, `docker-compose.yml`)**: MySQL 8, Redis, Nginx, Prometheus, Grafana, GitHub Actions CI/CD.
 
-See [ARCHITECTURE.md](file:///Users/nahimana/Documents/workspace/ai-trading-bot/ARCHITECTURE.md) for the full system design, [TASKS.md](file:///Users/nahimana/Documents/workspace/ai-trading-bot/TASKS.md) for implementation progress, and [TRADING_RISK.md](file:///Users/nahimana/Documents/workspace/ai-trading-bot/TRADING_RISK.md) for financial risk controls.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full system design, [TASKS.md](TASKS.md) for implementation progress, [LIVE_READINESS_CHECKLIST.md](LIVE_READINESS_CHECKLIST.md) for deployment verification, and [TRADING_RISK.md](TRADING_RISK.md) for financial risk controls.
 
 ## Quick Start (Local Development)
 
