@@ -2,7 +2,7 @@
     <h1 class="text-xl font-semibold tracking-tight">Backtesting Laboratory</h1>
 
     @if ($statusMessage)
-        <div class="p-3 rounded-lg bg-blue-500/15 border border-blue-500/30 text-blue-300 text-xs">
+        <div class="p-3 rounded-lg text-xs {{ $statusError ? 'bg-rose-500/15 border border-rose-500/30 text-rose-400' : 'bg-blue-500/15 border border-blue-500/30 text-blue-300' }}">
             {{ $statusMessage }}
         </div>
     @endif
@@ -45,6 +45,30 @@
         </button>
     </form>
 
+    <!-- Short-Term Trade Settings for Post-Backtest Execution -->
+    <div class="p-4 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] flex flex-wrap items-end gap-4">
+        <div>
+            <div class="text-xs font-semibold text-slate-200">Short-Term Trade Settings</div>
+            <div class="text-[11px] text-slate-400">Configure duration &amp; risk targets before launching from a backtest row below</div>
+        </div>
+        <div>
+            <label class="block text-xs text-slate-400 mb-1">Duration</label>
+            <select wire:model="shortDurationMinutes" class="rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5 text-xs">
+                <option value="15">15 Minutes</option>
+                <option value="60">1 Hour</option>
+                <option value="240">4 Hours</option>
+            </select>
+        </div>
+        <div class="w-24">
+            <label class="block text-xs text-slate-400 mb-1">SL %</label>
+            <input type="text" wire:model="shortSlPct" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5 text-xs font-mono">
+        </div>
+        <div class="w-24">
+            <label class="block text-xs text-slate-400 mb-1">TP %</label>
+            <input type="text" wire:model="shortTpPct" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5 text-xs font-mono">
+        </div>
+    </div>
+
     <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
         @if ($runs->isEmpty())
             <p class="text-sm text-slate-400">No backtest runs executed yet. Select a strategy and pair above to run a realistic backtest.</p>
@@ -60,6 +84,7 @@
                         <th class="py-2">Sharpe</th>
                         <th class="py-2">Max DD</th>
                         <th class="py-2">Validated</th>
+                        <th class="py-2 text-right">Action</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-200 dark:divide-[#1a2747]">
@@ -78,6 +103,13 @@
                                 <span class="px-2 py-0.5 rounded {{ $run->passed_validation ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400' }}">
                                     {{ $run->passed_validation ? 'Passed' : 'Rejected' }}
                                 </span>
+                            </td>
+                            <td class="py-2 text-right">
+                                <button wire:click="createShortTermTrade({{ $run->id }})"
+                                        wire:confirm="Create a risk-gated short-term trade for {{ $run->symbol }}?"
+                                        class="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold">
+                                    Short-Term Trade
+                                </button>
                             </td>
                         </tr>
                     @endforeach

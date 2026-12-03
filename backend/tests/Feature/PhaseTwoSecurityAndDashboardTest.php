@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use App\Enums\UserRole;
+use App\Livewire\BacktestingLab;
 use App\Livewire\RiskManagementCenter;
 use App\Livewire\Settings;
 use App\Livewire\TradingTerminal;
@@ -181,5 +182,22 @@ class PhaseTwoSecurityAndDashboardTest extends TestCase
 
         $this->assertSame('closed', DB::table('positions')->where('id', $posId)->value('status'));
         $this->assertSame('manual_terminate', DB::table('trades')->where('position_id', $posId)->value('exit_reason'));
+    }
+
+    public function test_viewer_cannot_create_short_term_trade_from_backtest_and_emergency_stop_blocks_it(): void
+    {
+        $viewer = User::factory()->create(['role' => UserRole::VIEWER, 'is_active' => true]);
+        Livewire::actingAs($viewer)
+            ->test(BacktestingLab::class)
+            ->call('createShortTermTrade', 1)
+            ->assertForbidden();
+
+        $admin = User::factory()->create(['role' => UserRole::ADMIN, 'is_active' => true]);
+        DB::table('risk_settings')->where('is_active', true)->update(['emergency_stop_active' => true]);
+
+        Livewire::actingAs($admin)
+            ->test(BacktestingLab::class)
+            ->call('createShortTermTrade', 1)
+            ->assertSet('statusError', true);
     }
 }
