@@ -182,6 +182,16 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
 
         champion_prob = refresh_best_ai_champion(cur, now_str)
 
+        STRATEGY_MAP: dict[str, BaseStrategy] = {
+            "trend_following": TrendFollowingStrategy(),
+            "mean_reversion": MeanReversionStrategy(),
+            "breakout": BreakoutStrategy(),
+            "ai_swing": AiSwingStrategy(),
+        }
+        cur.execute("SELECT code FROM strategies WHERE is_enabled = 1")
+        enabled_codes = {r[0] for r in cur.fetchall()}
+        enabled_strategies = [strat for code, strat in STRATEGY_MAP.items() if code in enabled_codes]
+
         cur.execute("SELECT id, symbol, exchange_symbol FROM trading_pairs WHERE is_active = 1")
         pairs = cur.fetchall()
 
@@ -386,13 +396,13 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
 
             backtests_run = 0
             entries_opened = 0
-            if acc_id is not None:
+            if acc_id is not None and enabled_strategies:
                 for p_id, sym, tf, df_raw, df_ind in pair_data:
                     if sym in open_symbols or sym in cooldown_symbols:
                         continue
 
                     regime = classifier.classify(df_ind).regime
-                    best_strat, bt_results = select_best_backtested_strategy(sym, df_raw)
+                    best_strat, bt_results = select_best_backtested_strategy(sym, df_raw, strategies=enabled_strategies)
                     backtests_run += len(bt_results)
                     if best_strat is None:
                         continue
