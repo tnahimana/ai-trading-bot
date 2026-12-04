@@ -15,27 +15,23 @@
         <div class="p-5 rounded-2xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] relative overflow-hidden">
             <div class="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-blue-500 to-indigo-500"></div>
             <div class="text-[11px] text-slate-400 uppercase tracking-wider font-medium">Total Equity (USDT)</div>
-            <div class="mt-2 text-2xl font-bold font-mono tabular-nums">${{ number_format((float) ($latestSnapshot->total_equity_usdt ?? 0), 2) }}</div>
+            <div class="mt-2 text-2xl font-bold font-mono tabular-nums">${{ number_format($totalEquity, 2) }}</div>
             <div class="mt-1 text-[11px] text-slate-400">Spot 1x (No Leverage)</div>
         </div>
 
         <div class="p-5 rounded-2xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] relative overflow-hidden">
             <div class="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-cyan-500 to-blue-500"></div>
             <div class="text-[11px] text-slate-400 uppercase tracking-wider font-medium">Available Balance</div>
-            <div class="mt-2 text-2xl font-bold font-mono tabular-nums">${{ number_format((float) ($latestSnapshot->available_balance_usdt ?? 0), 2) }}</div>
+            <div class="mt-2 text-2xl font-bold font-mono tabular-nums">${{ number_format($availableBalance, 2) }}</div>
             <div class="mt-1 text-[11px] text-slate-400">Ready for allocation</div>
         </div>
 
         <div class="p-5 rounded-2xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] relative overflow-hidden">
-            @php
-                $realized = (float) ($latestSnapshot->realized_pnl_cumulative ?? 0);
-                $unrealized = (float) ($latestSnapshot->unrealized_pnl ?? 0);
-            @endphp
-            <div class="absolute inset-x-0 top-0 h-0.5 {{ $realized >= 0 ? 'bg-emerald-500' : 'bg-rose-500' }}"></div>
+            <div class="absolute inset-x-0 top-0 h-0.5 {{ $realizedPnl >= 0 ? 'bg-emerald-500' : 'bg-rose-500' }}"></div>
             <div class="text-[11px] text-slate-400 uppercase tracking-wider font-medium">Realized / Unrealized PnL</div>
-            <div class="mt-2 text-xl font-bold font-mono tabular-nums {{ $realized >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">
-                ${{ number_format($realized, 2) }}
-                <span class="text-xs text-slate-400 font-normal">/ ${{ number_format($unrealized, 2) }}</span>
+            <div class="mt-2 text-xl font-bold font-mono tabular-nums {{ $realizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">
+                ${{ number_format($realizedPnl, 2) }}
+                <span class="text-xs text-slate-400 font-normal">/ ${{ number_format($unrealizedPnl, 2) }}</span>
             </div>
             <div class="mt-1 text-[11px] text-slate-400">{{ strtoupper($tradingMode) }} ledger</div>
         </div>
@@ -44,10 +40,10 @@
             <div class="absolute inset-x-0 top-0 h-0.5 bg-gradient-to-r from-rose-500 to-amber-500"></div>
             <div class="text-[11px] text-slate-400 uppercase tracking-wider font-medium">Max Drawdown / Fees</div>
             <div class="mt-2 text-xl font-bold font-mono tabular-nums text-rose-400">
-                {{ number_format((float) ($latestSnapshot->drawdown_pct ?? 0), 2) }}%
-                <span class="text-xs text-slate-400 font-normal">/ ${{ number_format((float) $totalFees, 2) }}</span>
+                {{ number_format($drawdownPct, 2) }}%
+                <span class="text-xs text-slate-400 font-normal">/ ${{ number_format($totalFees, 2) }}</span>
             </div>
-            <div class="mt-1 text-[11px] text-slate-400">10.0% circuit breaker limit</div>
+            <div class="mt-1 text-[11px] text-slate-400">{{ number_format($maxDrawdownLimit, 1) }}% circuit breaker limit</div>
         </div>
     </div>
 
@@ -82,11 +78,15 @@
                         </thead>
                         <tbody class="divide-y divide-slate-200 dark:divide-[#1a2747] tabular-nums">
                             @foreach ($openPositions as $pos)
+                                @php
+                                    $ep = (float) $pos->entry_price;
+                                    $dec = $ep < 10 ? 4 : 2;
+                                @endphp
                                 <tr class="hover:bg-slate-50 dark:hover:bg-[#111b33]/50 transition">
                                     <td class="py-3 font-semibold text-slate-900 dark:text-slate-100">{{ $pos->symbol }}</td>
                                     <td class="py-3 font-mono">{{ number_format((float) $pos->quantity, 6) }}</td>
-                                    <td class="py-3 font-mono">${{ number_format((float) $pos->entry_price, 2) }}</td>
-                                    <td class="py-3 font-mono text-slate-400">${{ number_format((float) $pos->stop_loss_price, 2) }} / ${{ number_format((float) $pos->take_profit_price, 2) }}</td>
+                                    <td class="py-3 font-mono">${{ number_format($ep, $dec) }}</td>
+                                    <td class="py-3 font-mono text-slate-400">${{ number_format((float) $pos->stop_loss_price, $dec) }} / ${{ number_format((float) $pos->take_profit_price, $dec) }}</td>
                                     <td class="py-3 font-mono font-medium {{ (float) $pos->unrealized_pnl >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">
                                         ${{ number_format((float) $pos->unrealized_pnl, 2) }}
                                     </td>
@@ -112,11 +112,13 @@
                 $strokeOffset = round($strokeDash * (1 - ($regimeConfPct / 100)));
             @endphp
             <div>
-                <div class="text-[11px] text-slate-400 uppercase tracking-wider font-medium">Market Regime &amp; Confidence</div>
+                <div class="text-[11px] text-slate-400 uppercase tracking-wider font-medium">
+                    Market Regime &amp; Confidence {{ $latestRegime?->symbol ? '(' . $latestRegime->symbol . ')' : '' }}
+                </div>
                 <div class="mt-4 flex items-center gap-4">
                     <div class="relative w-20 h-20 shrink-0">
                         <svg class="w-20 h-20 -rotate-90" viewBox="0 0 84 84">
-                            <circle cx="42" cy="42" r="36" stroke="#1a2747" stroke-width="6" fill="none" />
+                            <circle cx="42" cy="42" r="36" class="stroke-slate-200 dark:stroke-[#1a2747]" stroke-width="6" fill="none" />
                             <circle cx="42" cy="42" r="36" stroke="#10b981" stroke-width="6" fill="none"
                                     stroke-linecap="round"
                                     stroke-dasharray="{{ $strokeDash }}"
@@ -131,7 +133,7 @@
                             {{ str_replace('_', ' ', $latestRegime->regime ?? 'Awaiting Market Data') }}
                         </div>
                         <div class="text-xs text-slate-400 mt-1">
-                            Trend ADX: <span class="font-mono text-slate-200">{{ number_format((float) ($latestRegime->trend_strength ?? 0), 1) }}</span>
+                            Trend ADX: <span class="font-mono text-slate-800 dark:text-slate-200">{{ number_format((float) ($latestRegime->trend_strength ?? 0), 1) }}</span>
                         </div>
                     </div>
                 </div>
@@ -139,7 +141,7 @@
 
             <div class="pt-4 border-t border-slate-200 dark:border-[#1a2747]">
                 <div class="text-[11px] text-slate-400 uppercase tracking-wider font-medium">AI Champion Model</div>
-                <div class="mt-1.5 text-sm font-semibold text-slate-100">
+                <div class="mt-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
                     {{ $championModel->name ?? 'No Champion Deployed' }}
                 </div>
                 <div class="text-xs text-slate-400 mt-0.5">
@@ -147,5 +149,55 @@
                 </div>
             </div>
         </div>
+    </div>
+
+    <!-- Recent Closed Trades -->
+    <div class="p-5 rounded-2xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
+        <h2 class="text-sm font-semibold mb-3">Recent Closed Trades ({{ strtoupper($tradingMode) }})</h2>
+        @if ($recentTrades->isEmpty())
+            <p class="text-xs text-slate-400">No closed trades recorded yet in {{ strtoupper($tradingMode) }} mode.</p>
+        @else
+            <div class="overflow-x-auto">
+                <table class="w-full text-xs text-left min-w-[680px]">
+                    <thead class="text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-200 dark:border-[#1a2747]">
+                        <tr>
+                            <th class="py-2 pr-3">Pair</th>
+                            <th class="py-2 pr-3">Strategy</th>
+                            <th class="py-2 pr-3">Entry → Exit</th>
+                            <th class="py-2 pr-3">Net PnL</th>
+                            <th class="py-2 pr-3">Return</th>
+                            <th class="py-2 pr-3">Exit Reason</th>
+                            <th class="py-2 text-right">Closed</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-200 dark:divide-[#1a2747] tabular-nums">
+                        @foreach ($recentTrades as $trade)
+                            @php
+                                $tNet = (float) $trade->net_pnl;
+                                $tEp = (float) $trade->entry_price;
+                                $tDec = $tEp < 10 ? 4 : 2;
+                            @endphp
+                            <tr>
+                                <td class="py-2.5 pr-3 font-semibold text-slate-900 dark:text-slate-100">{{ $trade->symbol }}</td>
+                                <td class="py-2.5 pr-3 text-slate-400">{{ $trade->strategy_name ?? '-' }}</td>
+                                <td class="py-2.5 pr-3 font-mono">${{ number_format($tEp, $tDec) }} → ${{ number_format((float) $trade->exit_price, $tDec) }}</td>
+                                <td class="py-2.5 pr-3 font-mono font-semibold {{ $tNet >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">
+                                    {{ $tNet >= 0 ? '+' : '' }}${{ number_format($tNet, 2) }}
+                                </td>
+                                <td class="py-2.5 pr-3 font-mono {{ $tNet >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">
+                                    {{ (float) $trade->return_pct >= 0 ? '+' : '' }}{{ number_format((float) $trade->return_pct, 2) }}%
+                                </td>
+                                <td class="py-2.5 pr-3">
+                                    <span class="px-2 py-0.5 rounded text-[11px] bg-slate-100 dark:bg-[#111b33] text-slate-600 dark:text-slate-300">
+                                        {{ str_replace('_', ' ', $trade->exit_reason ?? 'closed') }}
+                                    </span>
+                                </td>
+                                <td class="py-2.5 text-right font-mono text-slate-400">{{ $trade->closed_at }}</td>
+                            </tr>
+                        @endforeach
+                    </tbody>
+                </table>
+            </div>
+        @endif
     </div>
 </div>

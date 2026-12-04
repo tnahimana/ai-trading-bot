@@ -27,39 +27,69 @@ class Overview extends Component
         $this->actionError = ! $res['ok'];
         $this->actionMessage = $res['message'];
     }
+
     public function render()
     {
         $tradingMode = DB::table('bot_settings')->where('setting_key', 'trading_mode')->value('setting_value') ?? 'paper';
-        $latestSnapshot = DB::table('portfolio_snapshots')
-            ->where('trading_mode', $tradingMode)
-            ->orderByDesc('captured_at')
-            ->first();
 
         $openPositions = DB::table('positions')
             ->join('trading_pairs', 'positions.trading_pair_id', '=', 'trading_pairs.id')
             ->where('positions.trading_mode', $tradingMode)
             ->where('positions.status', 'open')
+            ->orderByDesc('positions.opened_at')
             ->select('positions.*', 'trading_pairs.symbol')
             ->get();
 
-        $totalFees = DB::table('trades')
-            ->where('trading_mode', $tradingMode)
-            ->sum('total_fees');
+        $realizedPnl = (float) DB::table('trades')->where('trading_mode', $tradingMode)->sum('net_pnl');
+        $totalFees = (float) DB::table('trades')->where('trading_mode', $tradingMode)->sum('total_fees');
+
+        $allocatedUsdt = 0.0;
+        $unrealizedPnl = 0.0;
+        foreach ($openPositions as $pos) {
+            $px = (float) ($pos->current_price ?? $pos->entry_price);
+            $allocatedUsdt += (float) $pos->quantity * $px;
+            $unrealizedPnl += (float) ($pos->unrealized_pnl ?? 0);
+        }
+
+        $totalEquity = 10000.0 + $realizedPnl + $unrealizedPnl;
+        $availableBalance = max(0.0, $totalEquity - $allocatedUsdt);
+        $peakSnap = (float) (DB::table('portfolio_snapshots')->where('trading_mode', $tradingMode)->max('total_equity_usdt') ?? 10000.0);
+        $peakEquity = max(10000.0, $peakSnap, $totalEquity);
+        $drawdownPct = $peakEquity > 0 && $totalEquity < $peakEquity
+            ? (($peakEquity - $totalEquity) / $peakEquity) * 100.0
+            : 0.0;
 
         $latestRegime = DB::table('market_regimes')
-            ->orderByDesc('detected_at')
+            ->join('trading_pairs', 'market_regimes.trading_pair_id', '=', 'trading_pairs.id')
+            ->orderByDesc('market_regimes.id')
+            ->select('market_regimes.*', 'trading_pairs.symbol')
             ->first();
 
         $championModel = DB::table('ai_models')
             ->where('status', 'champion')
             ->first();
 
+        $recentTrades = DB::table('trades')
+            ->join('trading_pairs', 'trades.trading_pair_id', '=', 'trading_pairs.id')
+            ->leftJoin('strategies', 'trades.strategy_id', '=', 'strategies.id')
+            ->where('trades.trading_mode', $tradingMode)
+            ->orderByDesc('trades.closed_at')
+            ->limit(10)
+            ->select('trades.*', 'trading_pairs.symbol', 'strategies.name as strategy_name')
+            ->get();
+
         $riskSettings = DB::table('risk_settings')->where('is_active', true)->first();
 
         return view('livewire.overview', [
             'tradingMode' => $tradingMode,
-            'latestSnapshot' => $latestSnapshot,
+            'totalEquity' => $totalEquity,
+            'availableBalance' => $availableBalance,
+            'realizedPnl' => $realizedPnl,
+            'unrealizedPnl' => $unrealizedPnl,
+            'drawdownPct' => $drawdownPct,
+            'maxDrawdownLimit' => (float) ($riskSettings->max_portfolio_drawdown_pct ?? 10.0),
             'openPositions' => $openPositions,
+            'recentTrades' => $recentTrades,
             'totalFees' => $totalFees,
             'latestRegime' => $latestRegime,
             'championModel' => $championModel,
