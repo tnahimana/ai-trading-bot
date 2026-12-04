@@ -33,12 +33,19 @@ def evaluate_sl_tp_exit(
     current_price: Decimal,
     stop_loss_price: Decimal,
     take_profit_price: Decimal,
+    expires_at: datetime | None = None,
+    now_utc: datetime | None = None,
 ) -> str | None:
-    """Return exit reason if stop-loss or take-profit is triggered, else None."""
+    """Return exit reason if stop-loss, take-profit, or time expiration is triggered, else None."""
     if stop_loss_price > Decimal("0") and current_price <= stop_loss_price:
         return "stop_loss"
     if take_profit_price > Decimal("0") and current_price >= take_profit_price:
         return "take_profit"
+    if expires_at is not None:
+        exp = expires_at.replace(tzinfo=timezone.utc) if expires_at.tzinfo is None else expires_at
+        ref_now = now_utc or datetime.now(timezone.utc)
+        if ref_now >= exp:
+            return "time_expired"
     return None
 
 
@@ -168,11 +175,18 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
         )
         cooldown_symbols: set[str] = {r[0] for r in cur.fetchall()}
 
-        # 3. Monitor open positions: ratchet trailing stop, update unrealized PnL, trigger SL/TP
+        # 3. Monitor open positions: ratchet trailing stop, update unrealized PnL, trigger SL/TP/Expiry
         cur.execute(
             """SELECT p.id, p.exchange_account_id, p.trading_pair_id, p.strategy_id,
                       p.quantity, p.entry_price, p.stop_loss_price, p.take_profit_price,
-                      p.fees_paid, p.opened_at, tp.symbol
+                      p.fees_paid, p.opened_at, tp.symbol,
+                      (SELECT ts.expires_at FROM trading_signals ts
+                       WHERE ts.trading_pair_id = p.trading_pair_id
+                         AND ts.trading_mode = p.trading_mode
+                         AND ts.market_regime = 'short_term_backtest'
+                         AND ts.created_at >= DATE_SUB(p.opened_at, INTERVAL 10 SECOND)
+                         AND ts.created_at <= DATE_ADD(p.opened_at, INTERVAL 10 SECOND)
+                       ORDER BY ts.id DESC LIMIT 1) AS short_expires_at
                FROM positions p
                JOIN trading_pairs tp ON p.trading_pair_id = tp.id
                WHERE p.trading_mode = %s AND p.status = 'open'""",
@@ -184,7 +198,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
         allocated_usdt = Decimal("0")
 
         for pos in open_positions:
-            pos_id, acc_id, p_id, strat_id, qty_raw, entry_raw, sl_raw, tp_raw, fees_raw, opened_at, sym = pos
+            pos_id, acc_id, p_id, strat_id, qty_raw, entry_raw, sl_raw, tp_raw, fees_raw, opened_at, sym, short_exp = pos
             cur_px = latest_prices.get(p_id)
             if cur_px is None:
                 open_symbols.append(sym)
@@ -204,7 +218,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                 )
 
             unrealized = (cur_px - entry_px) * qty
-            exit_reason = evaluate_sl_tp_exit(cur_px, sl_px, tp_px)
+            exit_reason = evaluate_sl_tp_exit(cur_px, sl_px, tp_px, expires_at=short_exp, now_utc=now)
             if exit_reason is not None and mode_str == TradingMode.PAPER.value:
                 exit_px = (cur_px * Decimal("0.9995")).quantize(Decimal("0.00000001"))
                 exit_fee = (exit_px * qty * Decimal("0.001")).quantize(Decimal("0.00000001"))

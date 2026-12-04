@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import pandas as pd
 
@@ -16,6 +17,10 @@ def test_worker_sl_tp_exit_evaluation():
     assert evaluate_sl_tp_exit(Decimal("48500.00"), sl, tp) == "stop_loss"
     assert evaluate_sl_tp_exit(Decimal("52000.00"), sl, tp) == "take_profit"
     assert evaluate_sl_tp_exit(Decimal("52500.00"), sl, tp) == "take_profit"
+
+    now = datetime.now(timezone.utc)
+    assert evaluate_sl_tp_exit(Decimal("50500.00"), sl, tp, expires_at=now + timedelta(minutes=10), now_utc=now) is None
+    assert evaluate_sl_tp_exit(Decimal("50500.00"), sl, tp, expires_at=now - timedelta(seconds=1), now_utc=now) == "time_expired"
 
 
 def test_trailing_stop_ratchets_up_only_when_in_profit():
