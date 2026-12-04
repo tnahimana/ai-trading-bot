@@ -13,12 +13,11 @@ class AiIntelligenceCenter extends Component
 {
     public function render()
     {
-        $models = DB::table('ai_models')->orderBy('status')->get();
-        $predictions = DB::table('model_predictions')
-            ->join('trading_pairs', 'model_predictions.trading_pair_id', '=', 'trading_pairs.id')
-            ->orderByDesc('model_predictions.predicted_at')
-            ->limit(15)
-            ->select('model_predictions.*', 'trading_pairs.symbol')
+        $tradingMode = DB::table('bot_settings')->where('setting_key', 'trading_mode')->value('setting_value') ?? 'paper';
+
+        $models = DB::table('ai_models')
+            ->orderByRaw("CASE status WHEN 'champion' THEN 0 WHEN 'shadow' THEN 1 ELSE 2 END")
+            ->orderByDesc('id')
             ->get();
 
         $trainingRuns = DB::table('model_training_runs')
@@ -28,13 +27,26 @@ class AiIntelligenceCenter extends Component
             ->select('model_training_runs.*', 'ai_models.name as model_name', 'ai_models.algorithm')
             ->get();
 
-        $sentiments = DB::table('sentiment_records')
-            ->orderByDesc('published_at')
-            ->limit(10)
+        $regimes = DB::table('trading_pairs')
+            ->where('trading_pairs.is_active', true)
+            ->leftJoin('market_regimes', function ($join) {
+                $join->on('trading_pairs.id', '=', 'market_regimes.trading_pair_id')
+                    ->whereRaw('market_regimes.id = (SELECT MAX(mr2.id) FROM market_regimes mr2 WHERE mr2.trading_pair_id = trading_pairs.id)');
+            })
+            ->orderBy('trading_pairs.symbol')
+            ->select(
+                'trading_pairs.symbol',
+                'market_regimes.regime',
+                'market_regimes.confidence',
+                'market_regimes.volatility_score',
+                'market_regimes.trend_strength',
+                'market_regimes.detected_at'
+            )
             ->get();
 
         $explanations = DB::table('trading_signals')
             ->join('trading_pairs', 'trading_signals.trading_pair_id', '=', 'trading_pairs.id')
+            ->where('trading_signals.trading_mode', $tradingMode)
             ->orderByDesc('trading_signals.created_at')
             ->limit(8)
             ->select('trading_signals.signal', 'trading_signals.confidence', 'trading_signals.explanation', 'trading_signals.created_at', 'trading_pairs.symbol')
@@ -42,9 +54,8 @@ class AiIntelligenceCenter extends Component
 
         return view('livewire.ai-intelligence-center', [
             'models' => $models,
-            'predictions' => $predictions,
             'trainingRuns' => $trainingRuns,
-            'sentiments' => $sentiments,
+            'regimes' => $regimes,
             'explanations' => $explanations,
         ]);
     }
