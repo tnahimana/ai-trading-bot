@@ -18,7 +18,7 @@
     <!-- Initiate Risk-Gated Trade Panel -->
     <form wire:submit="initiateTrade" class="p-4 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] space-y-3">
         <div class="flex flex-wrap items-end gap-3">
-            <div class="min-w-[180px]">
+            <div class="min-w-[160px] flex-1 sm:flex-none">
                 <label class="block text-xs text-slate-400 mb-1">Strategy</label>
                 <select wire:model="strategyCode" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5 text-xs">
                     @foreach ($strategies as $s)
@@ -79,7 +79,7 @@
          x-init="$nextTick(() => renderAndStream(@js($chartCandles), @js($chartMarkers), @js($selectedSymbol), @js($timeframe)))"
          x-effect="renderAndStream(@js($chartCandles), @js($chartMarkers), @js($selectedSymbol), @js($timeframe))">
         <div class="lg:col-span-3 p-4 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
-            <div x-ref="chartContainer" class="w-full h-[420px]" wire:ignore></div>
+            <div x-ref="chartContainer" class="w-full h-[300px] sm:h-[420px]" wire:ignore></div>
             @if ($candles->isEmpty())
                 <p class="mt-2 text-xs text-slate-400">Waiting for live WebSocket candles for {{ $selectedSymbol }} ({{ $timeframe }}).</p>
             @else

@@ -29,9 +29,17 @@
         $isSimulated = $tradingMode !== 'live';
     @endphp
 
-    <div class="min-h-screen flex">
+    <div class="min-h-screen flex relative" x-data="{ mobileMenuOpen: false }" x-on:livewire:navigated.window="mobileMenuOpen = false">
+        <!-- Mobile Backdrop -->
+        <div x-show="mobileMenuOpen"
+             x-transition.opacity
+             @click="mobileMenuOpen = false"
+             class="fixed inset-0 z-30 bg-black/60 backdrop-blur-xs lg:hidden"
+             style="display: none;"></div>
+
         <!-- Sidebar -->
-        <aside class="w-64 shrink-0 border-r border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] flex flex-col">
+        <aside :class="mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'"
+               class="fixed inset-y-0 left-0 z-40 w-64 shrink-0 border-r border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] flex flex-col transform transition-transform duration-200 ease-out lg:static lg:translate-x-0">
             <div class="h-16 px-5 flex items-center justify-between border-b border-slate-200 dark:border-[#1a2747]">
                 <div class="flex items-center gap-3">
                     <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 shadow-lg shadow-blue-600/25 flex items-center justify-center font-bold text-white text-sm">
@@ -42,6 +50,11 @@
                         <div class="text-[10px] uppercase tracking-widest text-blue-400 font-semibold">Quant Spot Engine</div>
                     </div>
                 </div>
+                <button @click="mobileMenuOpen = false" class="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#111b33]" aria-label="Close menu">
+                    <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                </button>
             </div>
 
             <nav class="flex-1 p-3 space-y-1 text-sm">
@@ -97,19 +110,26 @@
 
         <!-- Main Content -->
         <div class="flex-1 flex flex-col min-w-0 bg-[radial-gradient(ellipse_at_top_right,_rgba(37,99,235,0.08),_transparent_45%)]">
-            <header class="h-14 px-6 border-b border-slate-200 dark:border-[#1a2747] bg-white/80 dark:bg-[#0b1222]/85 backdrop-blur flex items-center justify-between">
-                <div class="flex items-center gap-3">
-                    <span class="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold uppercase tracking-wide {{ $isSimulated ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30' : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' }}">
-                        <span class="w-1.5 h-1.5 rounded-full {{ $isSimulated ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400 animate-pulse' }}"></span>
-                        {{ strtoupper($tradingMode) }} MODE {{ $isSimulated ? '(SIMULATED — NO REAL FUNDS)' : '(LIVE)' }}
+            <header class="min-h-14 px-4 sm:px-6 py-2 border-b border-slate-200 dark:border-[#1a2747] bg-white/80 dark:bg-[#0b1222]/85 backdrop-blur flex flex-wrap items-center justify-between gap-2 sticky top-0 z-20">
+                <div class="flex items-center gap-2.5 min-w-0">
+                    <button @click="mobileMenuOpen = true"
+                            class="lg:hidden p-2 -ml-1 rounded-lg border border-slate-200 dark:border-[#1a2747] bg-slate-100 dark:bg-[#111b33] text-slate-600 dark:text-slate-300"
+                            aria-label="Open navigation menu">
+                        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+                        </svg>
+                    </button>
+                    <span class="inline-flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 rounded-full text-[10px] sm:text-xs font-semibold uppercase tracking-wide truncate {{ $isSimulated ? 'bg-amber-500/15 text-amber-400 border border-amber-500/30' : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' }}">
+                        <span class="w-1.5 h-1.5 rounded-full shrink-0 {{ $isSimulated ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400 animate-pulse' }}"></span>
+                        <span class="truncate">{{ strtoupper($tradingMode) }} MODE {{ $isSimulated ? '(SIMULATED' : '(LIVE)' }}<span class="hidden sm:inline">{{ $isSimulated ? ' — NO REAL FUNDS' : '' }}</span>{{ $isSimulated ? ')' : '' }}</span>
                     </span>
                 </div>
-                <div class="text-xs text-slate-400 font-mono tabular-nums">
+                <div class="text-[11px] sm:text-xs text-slate-400 font-mono tabular-nums shrink-0">
                     UTC {{ now()->utc()->format('Y-m-d H:i') }}
                 </div>
             </header>
 
-            <main class="flex-1 p-6 overflow-y-auto">
+            <main class="flex-1 p-4 sm:p-6 overflow-y-auto">
                 {{ $slot }}
             </main>
         </div>
