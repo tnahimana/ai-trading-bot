@@ -35,8 +35,8 @@ class PositionTerminationService
 
         $now = now();
         $idempotencyKey = (string) Str::uuid();
-        $qty = (float) $position->quantity;
-        $entryPrice = (float) $position->entry_price;
+        $qty = (string) $position->quantity;
+        $entryPrice = (string) $position->entry_price;
 
         if ($position->trading_mode === 'testnet') {
             $cred = DB::table('api_credentials')
@@ -66,8 +66,8 @@ class PositionTerminationService
                 return ['ok' => false, 'message' => "Testnet close failed: {$reason}"];
             }
 
-            $exitPrice = (float) $response->json('avg_fill_price');
-            $filledQty = (float) $response->json('filled_qty');
+            $exitPrice = number_format((float) $response->json('avg_fill_price'), 8, '.', '');
+            $filledQty = number_format((float) $response->json('filled_qty'), 8, '.', '');
             $exchangeOrderId = (string) $response->json('exchange_order_id');
             $clientOrderId = (string) $response->json('client_order_id');
         } else {
@@ -76,23 +76,26 @@ class PositionTerminationService
                 ->orderByDesc('open_time')
                 ->first();
 
-            $refPrice = $latestCandle ? (float) $latestCandle->close : (float) $position->current_price;
-            $exitPrice = round($refPrice * 0.9995, 8); // 5 bps simulated exit slippage
-            $filledQty = $qty;
+            $refPrice = $latestCandle ? (string) $latestCandle->close : (string) $position->current_price;
+            $exitPrice = bcmul($refPrice, '0.9995', 8); // 5 bps simulated exit slippage
+            $filledQty = number_format((float) $qty, 8, '.', '');
             $exchangeOrderId = 'paper-close-' . substr($idempotencyKey, 0, 10);
             $clientOrderId = $idempotencyKey;
         }
 
-        $grossPnl = ($exitPrice - $entryPrice) * $filledQty;
-        $exitFee = $exitPrice * $filledQty * 0.001;
-        $totalFees = (float) $position->fees_paid + $exitFee;
-        $netPnl = $grossPnl - $totalFees;
-        $costBasis = $entryPrice * $filledQty;
-        $returnPct = $costBasis > 0 ? ($netPnl / $costBasis) * 100.0 : 0.0;
+        $grossPnl = bcmul(bcsub($exitPrice, $entryPrice, 8), $filledQty, 8);
+        $exitFee = bcmul(bcmul($exitPrice, $filledQty, 8), '0.001', 8);
+        $entryFees = number_format((float) ($position->fees_paid ?? 0), 8, '.', '');
+        $totalFees = bcadd($entryFees, $exitFee, 8);
+        $netPnl = bcsub($grossPnl, $totalFees, 8);
+        $costBasis = bcmul($entryPrice, $filledQty, 8);
+        $returnPct = bccomp($costBasis, '0', 8) > 0
+            ? bcmul(bcdiv($netPnl, $costBasis, 8), '100', 4)
+            : '0.0000';
 
         DB::transaction(static function () use (
             $position, $operator, $now, $clientOrderId, $exchangeOrderId,
-            $filledQty, $exitPrice, $entryPrice, $grossPnl, $totalFees, $netPnl, $returnPct
+            $filledQty, $exitPrice, $entryPrice, $grossPnl, $exitFee, $totalFees, $netPnl, $returnPct
         ) {
             DB::table('trade_orders')->insert([
                 'client_order_id' => $clientOrderId,
@@ -103,10 +106,10 @@ class PositionTerminationService
                 'side' => 'SELL',
                 'order_type' => 'MARKET',
                 'status' => 'filled',
-                'requested_qty' => (string) $filledQty,
-                'filled_qty' => (string) $filledQty,
-                'avg_fill_price' => (string) $exitPrice,
-                'total_fee' => (string) round($totalFees, 8),
+                'requested_qty' => $filledQty,
+                'filled_qty' => $filledQty,
+                'avg_fill_price' => $exitPrice,
+                'total_fee' => $exitFee,
                 'submitted_at' => $now,
                 'reconciled_at' => $now,
                 'created_at' => $now,
@@ -115,8 +118,8 @@ class PositionTerminationService
 
             DB::table('positions')->where('id', $position->id)->update([
                 'status' => 'closed',
-                'current_price' => (string) $exitPrice,
-                'realized_pnl' => (string) round($netPnl, 8),
+                'current_price' => $exitPrice,
+                'realized_pnl' => $netPnl,
                 'unrealized_pnl' => '0',
                 'fees_paid' => (string) round($totalFees, 8),
                 'closed_at' => $now,

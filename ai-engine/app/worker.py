@@ -13,7 +13,7 @@ from app.backtesting.simulator import BacktestConfig, BacktestResult, RealisticB
 from app.core.config import TradingMode, settings
 from app.core.logging import configure_logging, logger
 from app.indicators.technical import compute_all_indicators
-from app.regimes.classifier import RegimeClassifier
+from app.regimes.classifier import MarketRegime, RegimeClassifier
 from app.risk.engine import PortfolioState, RiskEngine, RiskPolicy
 from app.strategies.base import BaseStrategy, SignalType
 from app.strategies.baseline import (
@@ -22,6 +22,8 @@ from app.strategies.baseline import (
     MeanReversionStrategy,
     TrendFollowingStrategy,
 )
+from app.strategies.intelligence import MarketOpportunityScanner, StrategyIntelligenceEngine
+from app.strategies.quality import ExpectancyEngine, SignalQualityEngine
 
 
 def _connect_db():
@@ -71,13 +73,14 @@ def compute_trailing_stop(
     current_stop_loss: Decimal,
     atr: Decimal,
 ) -> Decimal:
-    """Ratchet stop-loss upward once price exceeds entry + 1.5 * ATR; never lower SL."""
+    """Ratchet stop-loss upward once price exceeds entry + 1.5 * ATR; includes fee-adjusted break-even."""
     if atr <= Decimal("0"):
         return current_stop_loss
     if current_price >= entry_price + Decimal("1.5") * atr:
+        fee_breakeven = entry_price * Decimal("1.0035")
         breakeven_plus = entry_price + Decimal("0.5") * atr
         trail = current_price - Decimal("1.5") * atr
-        return max(current_stop_loss, breakeven_plus, trail).quantize(Decimal("0.00000001"))
+        return max(current_stop_loss, fee_breakeven, breakeven_plus, trail).quantize(Decimal("0.00000001"))
     return current_stop_loss
 
 
@@ -125,7 +128,7 @@ def refresh_best_ai_champion(cur, now_str: str) -> float:
         """SELECT m.id, m.name, r.oos_roc_auc, r.brier_score
            FROM ai_models m
            JOIN model_training_runs r ON r.ai_model_id = m.id
-           WHERE r.status = 'completed' AND r.brier_score <= 0.45
+           WHERE r.status = 'completed' AND r.brier_score <= 0.25
            ORDER BY r.oos_roc_auc DESC LIMIT 1"""
     )
     best = cur.fetchone()
@@ -197,13 +200,32 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
 
         classifier = RegimeClassifier()
         risk_engine = RiskEngine(policy=policy)
+        quality_engine = SignalQualityEngine(threshold=80.0)
+        expectancy_engine = ExpectancyEngine()
+        strat_intel = StrategyIntelligenceEngine(min_sample=5)
+        scanner = MarketOpportunityScanner(classifier=classifier)
 
         latest_prices: dict[int, Decimal] = {}
         latest_atrs: dict[int, Decimal] = {}
+        htf_4h: dict[str, pd.DataFrame] = {}
+        htf_1d: dict[str, pd.DataFrame] = {}
+        btc_1h_df: pd.DataFrame | None = None
         pair_data: list[tuple[int, str, str, pd.DataFrame, pd.DataFrame]] = []
 
-        # 1. Ingest latest 1h & 15m candles & classify market regimes
+        # 1. Ingest latest 1h & 15m candles, fetch 4h/1d for MTF confirmation, & classify market regimes
         for pair_id, symbol, ex_symbol in pairs:
+            for htf_tf, target_map in (("4h", htf_4h), ("1d", htf_1d)):
+                htf_resp = await http.get(
+                    "https://data-api.binance.vision/api/v3/klines",
+                    params={"symbol": ex_symbol, "interval": htf_tf, "limit": 100},
+                )
+                if htf_resp.status_code == 200 and len(htf_resp.json()) >= 55:
+                    h_raw = pd.DataFrame(
+                        [(float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])) for k in htf_resp.json()],
+                        columns=["open", "high", "low", "close", "volume"],
+                    )
+                    target_map[symbol] = compute_all_indicators(h_raw)
+
             for tf in ("1h", "15m"):
                 resp = await http.get(
                     "https://data-api.binance.vision/api/v3/klines",
@@ -237,6 +259,8 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                 )
                 df_ind = compute_all_indicators(df_raw)
                 pair_data.append((pair_id, symbol, tf, df_raw, df_ind))
+                if tf == "1h" and symbol == "BTC/USDT":
+                    btc_1h_df = df_ind
 
                 if tf == "1h":
                     latest_prices[pair_id] = Decimal(str(round(float(df_ind.iloc[-1]["close"]), 8)))
@@ -311,7 +335,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                 expires_at=short_exp,
                 now_utc=now,
                 entry_price=entry_px,
-                close_on_any_net_profit=True,
+                close_on_any_net_profit=(short_exp is not None),
             )
             if exit_reason is not None and mode_str == TradingMode.PAPER.value:
                 exit_px = (cur_px * Decimal("0.9995")).quantize(Decimal("0.00000001"))
@@ -326,7 +350,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                     """INSERT INTO trade_orders
                        (client_order_id, exchange_order_id, exchange_account_id, trading_pair_id, trading_mode, side, order_type, status, requested_qty, filled_qty, avg_fill_price, total_fee, submitted_at, reconciled_at, created_at, updated_at)
                        VALUES (%s, %s, %s, %s, %s, 'SELL', 'MARKET', 'filled', %s, %s, %s, %s, %s, %s, %s, %s)""",
-                    (c_oid, f"paper-exit-{c_oid[:10]}", acc_id, p_id, mode_str, float(qty), float(qty), float(exit_px), float(total_fees), now_str, now_str, now_str, now_str),
+                    (c_oid, f"paper-exit-{c_oid[:10]}", acc_id, p_id, mode_str, float(qty), float(qty), float(exit_px), float(exit_fee), now_str, now_str, now_str, now_str),
                 )
                 cur.execute(
                     """UPDATE positions SET status='closed', current_price=%s, realized_pnl=%s, unrealized_pnl=0, fees_paid=%s, closed_at=%s, updated_at=%s WHERE id=%s""",
@@ -376,7 +400,27 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
             else:
                 break
 
-        # 5. Evaluate new entries ONLY after running multi-strategy backtests & champion check
+        cur.execute("SELECT COUNT(*), MAX(opened_at) FROM positions WHERE trading_mode=%s AND opened_at >= %s", (mode_str, day_start))
+        daily_trades_count, last_entry_utc = cur.fetchone()
+        daily_trades_count = int(daily_trades_count or 0)
+
+        # Evaluate per-strategy health & consecutive losses
+        cur.execute(
+            """SELECT s.code, t.net_pnl FROM trades t
+               JOIN strategies s ON t.strategy_id = s.id
+               WHERE t.trading_mode=%s ORDER BY t.closed_at DESC LIMIT 100""",
+            (mode_str,),
+        )
+        strat_pnls: dict[str, list[Decimal]] = {}
+        for s_code, s_pnl in cur.fetchall():
+            strat_pnls.setdefault(s_code, []).append(Decimal(str(s_pnl)))
+        suspended_strats = [
+            code for code, pnls in strat_pnls.items()
+            if not strat_intel.evaluate_history(code, pnls).eligible
+        ]
+        active_strategies = [s for s in enabled_strategies if s.code not in suspended_strats]
+
+        # 5. Evaluate new entries ONLY after MTF, backtest, SignalQuality, Expectancy & Risk gates
         if not emergency_stop and mode_str == TradingMode.PAPER.value:
             portfolio = PortfolioState(
                 total_equity_usdt=base_equity,
@@ -388,6 +432,11 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                 consecutive_losses=consec_losses,
                 last_loss_utc=last_loss_utc,
                 emergency_stop_active=emergency_stop,
+                unrealized_pnl_usdt=total_unrealized,
+                allocated_exposure_usdt=allocated_usdt,
+                daily_trades_count=daily_trades_count,
+                last_entry_utc=last_entry_utc,
+                suspended_strategies=suspended_strats,
             )
 
             cur.execute("SELECT id FROM exchange_accounts WHERE is_active=1 ORDER BY id ASC LIMIT 1")
@@ -396,13 +445,25 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
 
             backtests_run = 0
             entries_opened = 0
-            if acc_id is not None and enabled_strategies:
+            if acc_id is not None and active_strategies:
                 for p_id, sym, tf, df_raw, df_ind in pair_data:
                     if sym in open_symbols or sym in cooldown_symbols:
                         continue
 
+                    opp = scanner.score_pair(sym, df_ind, open_symbols=open_symbols)
+                    if not opp.eligible:
+                        continue
+
+                    mtf_ok, _ = classifier.confirm_multi_timeframe(
+                        df_4h=htf_4h.get(sym),
+                        df_1d=htf_1d.get(sym),
+                        btc_df_1h=btc_1h_df if sym != "BTC/USDT" else None,
+                    )
+                    if not mtf_ok:
+                        continue
+
                     regime = classifier.classify(df_ind).regime
-                    best_strat, bt_results = select_best_backtested_strategy(sym, df_raw, strategies=enabled_strategies)
+                    best_strat, bt_results = select_best_backtested_strategy(sym, df_raw, strategies=active_strategies)
                     backtests_run += len(bt_results)
                     if best_strat is None:
                         continue
@@ -411,9 +472,23 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                     if decision.signal != SignalType.BUY:
                         continue
 
+                    adx_val = float(df_ind.iloc[-1].get("adx_14", 0) or 0)
+                    qual = quality_engine.evaluate(decision, regime, adx=adx_val, mtf_confirmed=mtf_ok)
+                    if not qual.passed:
+                        continue
+
+                    exp_res = expectancy_engine.evaluate(decision, calibrated_prob_win=champion_prob)
+                    if not exp_res.approved:
+                        continue
+
                     approval = risk_engine.evaluate_entry(decision, portfolio, now, now)
                     if not approval.approved:
                         continue
+
+                    indicators_meta = dict(decision.indicators)
+                    indicators_meta["signal_quality"] = qual.score
+                    indicators_meta["expected_net_return"] = float(exp_res.expected_net_return)
+                    indicators_meta["calibrated_prob"] = exp_res.probability_of_profit
 
                     cur.execute("SELECT id FROM strategies WHERE code=%s LIMIT 1", (decision.strategy_code,))
                     s_row = cur.fetchone()
@@ -426,7 +501,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                         """INSERT INTO trading_signals
                            (idempotency_key, trading_pair_id, strategy_id, trading_mode, `signal`, market_regime, confidence, expected_net_return, estimated_downside_risk, entry_price, stop_loss_price, take_profit_price, suggested_position_size, technical_indicators, explanation, status, expires_at, created_at, updated_at)
                            VALUES (%s, %s, %s, %s, 'BUY', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'executed', %s, %s, %s)""",
-                        (c_oid, p_id, strat_id, mode_str, regime.value, float(decision.confidence), float(decision.expected_net_return), float(decision.estimated_downside_risk), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(approval.position_qty), json.dumps(decision.indicators), decision.explanation, now_str, now_str, now_str),
+                        (c_oid, p_id, strat_id, mode_str, regime.value, float(decision.confidence), float(exp_res.expected_net_return), float(exp_res.expected_downside), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(approval.position_qty), json.dumps(indicators_meta), decision.explanation, now_str, now_str, now_str),
                     )
                     sig_id = cur.lastrowid
                     cur.execute(

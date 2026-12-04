@@ -8,6 +8,7 @@ class MarketRegime(str, Enum):
     STRONG_BULL = "strong_bull"
     WEAK_BULL = "weak_bull"
     STRONG_BEAR = "strong_bear"
+    WEAK_BEAR = "weak_bear"
     SIDEWAYS = "sideways"
     HIGH_VOLATILITY = "high_volatility"
     LOW_LIQUIDITY = "low_liquidity"
@@ -120,6 +121,15 @@ class RegimeClassifier:
                 reason="Moderate bullish bias (EMA21 > EMA50)",
             )
 
+        if ema_21 < ema_50 and (adx_val >= 15.0 or close < ema_200):
+            return RegimeAssessment(
+                regime=MarketRegime.WEAK_BEAR,
+                confidence=Decimal("0.70"),
+                volatility_score=vol_dec,
+                trend_strength=adx_dec,
+                reason="Moderate bearish bias (EMA21 < EMA50 or Close < EMA200)",
+            )
+
         return RegimeAssessment(
             regime=MarketRegime.SIDEWAYS,
             confidence=Decimal("0.75"),
@@ -127,3 +137,35 @@ class RegimeClassifier:
             trend_strength=adx_dec,
             reason="Range-bound market with low directional ADX",
         )
+
+    def confirm_multi_timeframe(
+        self,
+        df_4h: pd.DataFrame | None = None,
+        df_1d: pd.DataFrame | None = None,
+        btc_df_1h: pd.DataFrame | None = None,
+    ) -> tuple[bool, str]:
+        """Confirm higher-timeframe bullish/neutral alignment using completed candles only."""
+        if df_1d is not None and len(df_1d) >= 52:
+            d_bar = df_1d.iloc[-2]  # completed daily candle
+            d_close = float(d_bar["close"])
+            d_ema50 = float(d_bar.get("ema_50", d_close) or d_close)
+            if d_close < d_ema50 * 0.985:
+                return False, "Daily (1d) completed candle is in macro downtrend below EMA50."
+
+        if df_4h is not None and len(df_4h) >= 52:
+            h4_bar = df_4h.iloc[-2]  # completed 4h candle
+            h4_close = float(h4_bar["close"])
+            h4_ema21 = float(h4_bar.get("ema_21", h4_close) or h4_close)
+            h4_ema50 = float(h4_bar.get("ema_50", h4_close) or h4_close)
+            if h4_close < h4_ema50 and h4_ema21 < h4_ema50:
+                return False, "4h completed candle confirms bearish structure (EMA21 < EMA50, Close < EMA50)."
+
+        if btc_df_1h is not None and len(btc_df_1h) >= 52:
+            btc_reg = self.classify(btc_df_1h).regime
+            if btc_reg in (MarketRegime.STRONG_BEAR, MarketRegime.ABNORMAL):
+                return False, f"BTC market direction is {btc_reg.value}; altcoin longs suspended."
+
+        return True, "Higher-timeframe and BTC market alignment confirmed."
+
+
+MarketRegimeEngine = RegimeClassifier

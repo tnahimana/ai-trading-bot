@@ -9,18 +9,22 @@ from app.strategies.base import SignalType, StrategyDecision
 
 @dataclass(frozen=True)
 class RiskPolicy:
-    risk_per_trade_pct: Decimal = Decimal("0.005")          # 0.5%
-    max_risk_per_trade_pct: Decimal = Decimal("0.010")      # 1.0% hard cap
-    max_daily_loss_pct: Decimal = Decimal("0.020")          # 2.0%
-    max_weekly_loss_pct: Decimal = Decimal("0.050")         # 5.0%
-    max_portfolio_drawdown_pct: Decimal = Decimal("0.100")  # 10.0%
-    max_simultaneous_positions: int = 3
-    max_asset_allocation_pct: Decimal = Decimal("0.200")    # 20.0%
-    min_reward_to_risk_ratio: Decimal = Decimal("2.0")      # 2:1
-    consecutive_loss_limit: int = 3
+    risk_per_trade_pct: Decimal = Decimal("0.0025")          # 0.25% conservative research default
+    max_risk_per_trade_pct: Decimal = Decimal("0.0050")      # 0.50% hard cap
+    max_daily_loss_pct: Decimal = Decimal("0.010")           # 1.0%
+    max_weekly_loss_pct: Decimal = Decimal("0.030")          # 3.0%
+    max_portfolio_drawdown_pct: Decimal = Decimal("0.080")   # 8.0%
+    max_simultaneous_positions: int = 2
+    max_asset_allocation_pct: Decimal = Decimal("0.200")     # 20.0%
+    max_total_exposure_pct: Decimal = Decimal("0.400")       # 40.0% total portfolio exposure
+    min_reward_to_risk_ratio: Decimal = Decimal("1.5")       # 1.5:1 minimum
+    consecutive_loss_limit: int = 2                          # Cooldown after 2 consecutive losses
+    strategy_suspension_loss_limit: int = 3                  # Suspend strategy after 3 consecutive losses
     cooldown_minutes: int = 240
+    max_daily_trades: int = 6
+    min_minutes_between_entries: int = 15
     stale_data_max_seconds: int = 15
-    fee_buffer_pct: Decimal = Decimal("0.002")              # 20 bps reserve
+    fee_buffer_pct: Decimal = Decimal("0.002")               # 20 bps reserve
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,12 @@ class PortfolioState:
     consecutive_losses: int = 0
     last_loss_utc: datetime | None = None
     emergency_stop_active: bool = False
+    unrealized_pnl_usdt: Decimal = Decimal("0")
+    allocated_exposure_usdt: Decimal = Decimal("0")
+    daily_trades_count: int = 0
+    last_entry_utc: datetime | None = None
+    suspended_strategies: Sequence[str] = ()
+    manual_drawdown_lock: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,11 +78,22 @@ class RiskEngine:
     ) -> RiskApproval:
         now = now_utc or datetime.now(timezone.utc)
 
-        if portfolio.emergency_stop_active:
-            return self._reject("Emergency stop is active; all new entries are halted.")
+        if portfolio.emergency_stop_active or portfolio.manual_drawdown_lock:
+            return self._reject("Emergency stop or manual drawdown lock is active; all new entries are halted.")
+
+        if decision.strategy_code in portfolio.suspended_strategies:
+            return self._reject(f"Strategy '{decision.strategy_code}' is suspended pending review.")
 
         if decision.signal != SignalType.BUY:
             return self._reject(f"Signal is {decision.signal.value}, not an entry BUY.")
+
+        if portfolio.daily_trades_count >= self.policy.max_daily_trades:
+            return self._reject(f"Daily trade cap ({self.policy.max_daily_trades}) reached.")
+
+        if portfolio.last_entry_utc is not None:
+            last_e = portfolio.last_entry_utc.replace(tzinfo=timezone.utc) if portfolio.last_entry_utc.tzinfo is None else portfolio.last_entry_utc
+            if (now - last_e) < timedelta(minutes=self.policy.min_minutes_between_entries):
+                return self._reject("Minimum interval between new entries not elapsed.")
 
         data_age = (now - market_data_timestamp_utc).total_seconds()
         if data_age > self.policy.stale_data_max_seconds or data_age < -30:
@@ -87,14 +108,16 @@ class RiskEngine:
             if drawdown >= self.policy.max_portfolio_drawdown_pct:
                 return self._reject(f"Max portfolio drawdown reached ({drawdown * 100:.2f}%).")
 
-        # Daily and weekly loss limits
+        # Daily and weekly loss limits (including unrealized PnL)
+        effective_daily_pnl = portfolio.daily_pnl_usdt + portfolio.unrealized_pnl_usdt
         daily_loss_limit = -(portfolio.total_equity_usdt * self.policy.max_daily_loss_pct)
-        if portfolio.daily_pnl_usdt <= daily_loss_limit:
-            return self._reject("Daily loss limit reached; trading suspended.")
+        if effective_daily_pnl <= daily_loss_limit:
+            return self._reject("Daily loss limit reached (including unrealized PnL); trading suspended.")
 
+        effective_weekly_pnl = portfolio.weekly_pnl_usdt + portfolio.unrealized_pnl_usdt
         weekly_loss_limit = -(portfolio.total_equity_usdt * self.policy.max_weekly_loss_pct)
-        if portfolio.weekly_pnl_usdt <= weekly_loss_limit:
-            return self._reject("Weekly loss limit reached; trading suspended.")
+        if effective_weekly_pnl <= weekly_loss_limit:
+            return self._reject("Weekly loss limit reached (including unrealized PnL); trading suspended.")
 
         # Consecutive-loss cooldown
         if (
@@ -131,10 +154,14 @@ class RiskEngine:
         risk_amount = portfolio.total_equity_usdt * effective_risk_pct
         raw_qty = risk_amount / risk_per_unit
 
-        # Cap by max asset allocation (20%) and available cash (accounting for fee buffer)
+        # Cap by max asset allocation (20%), max total exposure (40%), and available cash
         max_alloc_notional = portfolio.total_equity_usdt * self.policy.max_asset_allocation_pct
+        max_total_notional = max(
+            Decimal("0"),
+            portfolio.total_equity_usdt * self.policy.max_total_exposure_pct - portfolio.allocated_exposure_usdt,
+        )
         max_cash_notional = portfolio.available_balance_usdt / (Decimal("1") + self.policy.fee_buffer_pct)
-        capped_notional = min(raw_qty * entry, max_alloc_notional, max_cash_notional)
+        capped_notional = min(raw_qty * entry, max_alloc_notional, max_total_notional, max_cash_notional)
         final_qty = capped_notional / entry
 
         if self.filter_validator is not None and self.filter_validator.get(decision.symbol) is not None:
