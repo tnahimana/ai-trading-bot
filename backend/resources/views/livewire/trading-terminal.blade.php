@@ -99,16 +99,16 @@
             <div class="space-y-1 font-mono text-[11px] tabular-nums">
                 <template x-for="ask in asks" :key="ask[0]">
                     <div class="flex justify-between text-rose-400">
-                        <span x-text="Number(ask[0]).toFixed(2)"></span>
+                        <span x-text="Number(ask[0]).toFixed(Number(ask[0]) < 10 ? 4 : 2)"></span>
                         <span class="text-slate-400" x-text="Number(ask[1]).toFixed(4)"></span>
                     </div>
                 </template>
-                <div class="py-1.5 my-1 border-y border-slate-200 dark:border-[#1a2747] text-center font-bold text-slate-200">
-                    $<span x-text="Number(liveClose).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })"></span>
+                <div class="py-1.5 my-1 border-y border-slate-200 dark:border-[#1a2747] text-center font-bold text-slate-800 dark:text-slate-200">
+                    $<span x-text="Number(liveClose).toLocaleString(undefined, { minimumFractionDigits: Number(liveClose) < 10 ? 4 : 2, maximumFractionDigits: Number(liveClose) < 10 ? 4 : 2 })"></span>
                 </div>
                 <template x-for="bid in bids" :key="bid[0]">
                     <div class="flex justify-between text-emerald-400">
-                        <span x-text="Number(bid[0]).toFixed(2)"></span>
+                        <span x-text="Number(bid[0]).toFixed(Number(bid[0]) < 10 ? 4 : 2)"></span>
                         <span class="text-slate-400" x-text="Number(bid[1]).toFixed(4)"></span>
                     </div>
                 </template>
@@ -123,11 +123,22 @@
         @else
             <div class="space-y-2 text-xs">
                 @foreach ($openPositions as $pos)
+                    @php
+                        $entry = (float) $pos->entry_price;
+                        $current = (float) ($pos->current_price ?? $pos->entry_price);
+                        $qty = (float) $pos->quantity;
+                        $uPnl = ($current - $entry) * $qty;
+                        $uPct = $entry > 0 ? (($current - $entry) / $entry) * 100 : 0.0;
+                    @endphp
                     <div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded bg-slate-100 dark:bg-[#111b33]">
-                        <div>
+                        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                             <span class="font-semibold">{{ $pos->symbol }}</span>
-                            <span class="font-mono text-slate-400 ml-2">Qty: {{ number_format((float) $pos->quantity, 6) }} @ ${{ number_format((float) $pos->entry_price, 2) }}</span>
-                            <span class="font-mono text-slate-400 ml-2">SL: ${{ number_format((float) $pos->stop_loss_price, 2) }} / TP: ${{ number_format((float) $pos->take_profit_price, 2) }}</span>
+                            <span class="font-mono text-slate-400">Qty: {{ number_format($qty, 6) }} @ ${{ number_format($entry, $entry < 10 ? 4 : 2) }}</span>
+                            <span class="font-mono text-slate-400">Now: ${{ number_format($current, $current < 10 ? 4 : 2) }}</span>
+                            <span class="font-mono font-semibold {{ $uPnl >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">
+                                {{ $uPnl >= 0 ? '+' : '' }}${{ number_format($uPnl, 2) }} ({{ $uPct >= 0 ? '+' : '' }}{{ number_format($uPct, 2) }}%)
+                            </span>
+                            <span class="font-mono text-slate-400">SL: ${{ number_format((float) $pos->stop_loss_price, 2) }} / TP: ${{ number_format((float) $pos->take_profit_price, 2) }}</span>
                         </div>
                         <button wire:click="terminatePosition({{ $pos->id }})"
                                 wire:confirm="Close {{ $pos->symbol }} position at market price?"

@@ -82,30 +82,36 @@ class TradingTerminal extends Component
             return;
         }
 
-        $snapshot = DB::table('portfolio_snapshots')
-            ->where('trading_mode', $tradingMode)
-            ->orderByDesc('captured_at')
-            ->first();
-
-        $totalEquity = (string) ($snapshot->total_equity_usdt ?? 10000);
-        $availableBalance = (string) ($snapshot->available_balance_usdt ?? 10000);
-
-        $openSymbols = DB::table('positions')
+        $realizedPnl = (float) DB::table('trades')->where('trading_mode', $tradingMode)->sum('net_pnl');
+        $openPosRows = DB::table('positions')
             ->join('trading_pairs', 'positions.trading_pair_id', '=', 'trading_pairs.id')
             ->where('positions.trading_mode', $tradingMode)
             ->where('positions.status', 'open')
-            ->pluck('trading_pairs.symbol')
-            ->all();
+            ->select('trading_pairs.symbol', 'positions.quantity', 'positions.current_price', 'positions.entry_price', 'positions.unrealized_pnl')
+            ->get();
+
+        $allocatedUsdt = 0.0;
+        $unrealizedPnl = 0.0;
+        $openSymbols = [];
+        foreach ($openPosRows as $pos) {
+            $openSymbols[] = $pos->symbol;
+            $px = (float) ($pos->current_price ?? $pos->entry_price);
+            $allocatedUsdt += (float) $pos->quantity * $px;
+            $unrealizedPnl += (float) ($pos->unrealized_pnl ?? 0);
+        }
+
+        $totalEquityVal = 10000.0 + $realizedPnl + $unrealizedPnl;
+        $availableVal = max(0.0, $totalEquityVal - $allocatedUsdt);
+        $totalEquity = (string) round($totalEquityVal, 8);
+        $availableBalance = (string) round($availableVal, 8);
 
         $baseUrl = rtrim((string) config('services.ai_engine.url', 'http://127.0.0.1:8001'), '/');
         $token = (string) config('services.ai_engine.token', '');
         $idempotencyKey = (string) Str::uuid();
 
-        $account = DB::table('exchange_accounts')
-            ->where('environment', 'testnet')
-            ->where('is_active', true)
-            ->orderByDesc('id')
-            ->first();
+        $account = $tradingMode === 'testnet'
+            ? DB::table('exchange_accounts')->where('environment', 'testnet')->where('is_active', true)->orderByDesc('id')->first()
+            : DB::table('exchange_accounts')->where('is_active', true)->orderBy('id')->first();
 
         $cred = $account
             ? DB::table('api_credentials')->where('exchange_account_id', $account->id)->where('is_revoked', false)->first()
@@ -230,6 +236,7 @@ class TradingTerminal extends Component
 
     public function render()
     {
+        $tradingMode = DB::table('bot_settings')->where('setting_key', 'trading_mode')->value('setting_value') ?? 'paper';
         $pairs = DB::table('trading_pairs')->where('is_active', true)->orderBy('symbol')->get();
         $strategies = DB::table('strategies')->where('is_enabled', true)->orderBy('id')->get();
         $activePair = $pairs->firstWhere('symbol', $this->selectedSymbol) ?? $pairs->first();
@@ -255,6 +262,7 @@ class TradingTerminal extends Component
 
         $recentSignals = DB::table('trading_signals')
             ->join('trading_pairs', 'trading_signals.trading_pair_id', '=', 'trading_pairs.id')
+            ->where('trading_signals.trading_mode', $tradingMode)
             ->orderByDesc('trading_signals.created_at')
             ->limit(15)
             ->select('trading_signals.*', 'trading_pairs.symbol')
@@ -262,31 +270,53 @@ class TradingTerminal extends Component
 
         $recentOrders = DB::table('trade_orders')
             ->join('trading_pairs', 'trade_orders.trading_pair_id', '=', 'trading_pairs.id')
+            ->where('trade_orders.trading_mode', $tradingMode)
             ->orderByDesc('trade_orders.created_at')
             ->limit(20)
             ->select('trade_orders.*', 'trading_pairs.symbol')
             ->get();
 
+        $tfSecondsMap = [
+            '1m' => 60,
+            '5m' => 300,
+            '15m' => 900,
+            '1h' => 3600,
+            '4h' => 14400,
+            '1d' => 86400,
+        ];
+        $tfSeconds = $tfSecondsMap[$this->timeframe] ?? 3600;
+        $minCandleTime = ! empty($chartCandles) ? $chartCandles[0]['time'] : 0;
+
         $chartMarkers = $activePair
             ? DB::table('trade_orders')
                 ->where('trading_pair_id', $activePair->id)
+                ->where('trading_mode', $tradingMode)
                 ->where('status', 'filled')
-                ->orderBy('created_at')
+                ->orderByDesc('created_at')
                 ->limit(50)
                 ->get()
-                ->map(static fn ($o) => [
-                    'time' => Carbon::parse($o->created_at, 'UTC')->timestamp,
-                    'position' => $o->side === 'BUY' ? 'belowBar' : 'aboveBar',
-                    'color' => $o->side === 'BUY' ? '#10b981' : '#ef4444',
-                    'shape' => $o->side === 'BUY' ? 'arrowUp' : 'arrowDown',
-                    'text' => $o->side,
-                ])
+                ->reverse()
+                ->map(static function ($o) use ($tfSeconds) {
+                    $ts = Carbon::parse($o->created_at, 'UTC')->timestamp;
+                    $snapped = (int) (floor($ts / $tfSeconds) * $tfSeconds);
+
+                    return [
+                        'time' => $snapped,
+                        'position' => $o->side === 'BUY' ? 'belowBar' : 'aboveBar',
+                        'color' => $o->side === 'BUY' ? '#10b981' : '#ef4444',
+                        'shape' => $o->side === 'BUY' ? 'arrowUp' : 'arrowDown',
+                        'text' => $o->side,
+                    ];
+                })
+                ->filter(static fn ($m) => $m['time'] >= $minCandleTime)
+                ->sortBy('time')
                 ->values()
                 ->all()
             : [];
 
         $openPositions = DB::table('positions')
             ->join('trading_pairs', 'positions.trading_pair_id', '=', 'trading_pairs.id')
+            ->where('positions.trading_mode', $tradingMode)
             ->where('positions.status', 'open')
             ->orderByDesc('positions.opened_at')
             ->select('positions.*', 'trading_pairs.symbol')
