@@ -80,7 +80,7 @@
         </div>
     </div>
 
-    <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] overflow-x-auto">
+    <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] overflow-x-auto" wire:poll.10s>
         @if ($runs->isEmpty())
             <p class="text-sm text-slate-400">No backtest runs executed yet. Select a strategy and pair above to run a realistic backtest.</p>
         @else

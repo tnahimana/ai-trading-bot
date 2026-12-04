@@ -46,7 +46,7 @@
         </form>
 
         <!-- System Configuration & Mode -->
-        <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] space-y-4">
+        <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] space-y-4" wire:poll.10s>
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="text-sm font-semibold">System Configuration</h2>
                 <div class="flex items-center gap-1.5 text-xs">
@@ -76,7 +76,7 @@
 
     <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <!-- Stored Exchange Accounts -->
-        <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] space-y-4">
+        <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] space-y-4" wire:poll.10s>
             <h2 class="text-sm font-semibold">Stored Exchange Accounts</h2>
             @if ($accounts->isEmpty())
                 <p class="text-xs text-slate-400">No exchange accounts configured yet.</p>
@@ -135,7 +135,7 @@
     </div>
 
     <!-- Security Audit Log -->
-    <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
+    <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]" wire:poll.10s>
         <h2 class="text-sm font-semibold mb-3">Recent Security Audit Log</h2>
         @if ($auditLogs->isEmpty())
             <p class="text-xs text-slate-400">No audit events recorded yet.</p>

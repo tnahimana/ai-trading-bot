@@ -125,8 +125,10 @@
                         <span class="truncate">{{ strtoupper($tradingMode) }} MODE {{ $isSimulated ? '(SIMULATED' : '(LIVE)' }}<span class="hidden sm:inline">{{ $isSimulated ? ' — NO REAL FUNDS' : '' }}</span>{{ $isSimulated ? ')' : '' }}</span>
                     </span>
                 </div>
-                <div class="text-[11px] sm:text-xs text-slate-400 font-mono tabular-nums shrink-0">
-                    UTC {{ now()->utc()->format('Y-m-d H:i') }}
+                <div class="text-[11px] sm:text-xs text-slate-400 font-mono tabular-nums shrink-0"
+                     x-data="{ utcNow: '{{ now()->utc()->format('Y-m-d H:i') }}' }"
+                     x-init="const tick = () => { utcNow = new Date().toISOString().slice(0, 16).replace('T', ' '); }; tick(); setInterval(tick, 10000)">
+                    UTC <span x-text="utcNow"></span>
                 </div>
             </header>
 
