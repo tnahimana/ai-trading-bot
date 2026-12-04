@@ -18,6 +18,7 @@ class BacktestingLab extends Component
     public int $strategyId = 1;
     public int $pairId = 1;
     public string $timeframe = '1h';
+    public int $lookbackCandles = 500;
     public string $initialCapital = '10000';
     public string $slippageBps = '5.0';
     public int $shortDurationMinutes = 60;
@@ -41,11 +42,17 @@ class BacktestingLab extends Component
             return;
         }
 
-        $candles = DB::table('market_candles')
+        $lookback = max(80, min(5000, $this->lookbackCandles));
+        $candleRows = DB::table('market_candles')
             ->where('trading_pair_id', $pair->id)
             ->where('timeframe', $this->timeframe)
-            ->orderBy('open_time')
-            ->get(['open', 'high', 'low', 'close', 'volume'])
+            ->orderByDesc('open_time')
+            ->limit($lookback)
+            ->get(['open_time', 'open', 'high', 'low', 'close', 'volume'])
+            ->reverse()
+            ->values();
+
+        $candles = $candleRows
             ->map(static fn ($c) => [
                 'open' => (float) $c->open,
                 'high' => (float) $c->high,
@@ -60,6 +67,9 @@ class BacktestingLab extends Component
             $this->statusMessage = 'Insufficient ingested candles for this pair/timeframe (need at least 80).';
             return;
         }
+
+        $startDate = $candleRows->first()->open_time ?? now();
+        $endDate = $candleRows->last()->open_time ?? now();
 
         $baseUrl = rtrim((string) config('services.ai_engine.url', 'http://127.0.0.1:8001'), '/');
         $token = (string) config('services.ai_engine.token', '');
@@ -88,8 +98,8 @@ class BacktestingLab extends Component
             'strategy_id' => $strategy->id,
             'trading_pair_id' => $pair->id,
             'timeframe' => $this->timeframe,
-            'start_date' => $now,
-            'end_date' => $now,
+            'start_date' => $startDate,
+            'end_date' => $endDate,
             'initial_capital' => (float) $this->initialCapital,
             'fee_rate' => 0.001,
             'slippage_bps' => (float) $this->slippageBps,
@@ -172,20 +182,28 @@ class BacktestingLab extends Component
         $stopLossPrice = round($entryPrice * (1.0 - $slPct), 8);
         $takeProfitPrice = round($entryPrice * (1.0 + $tpPct), 8);
 
-        $snapshot = DB::table('portfolio_snapshots')
-            ->where('trading_mode', $tradingMode)
-            ->orderByDesc('captured_at')
-            ->first();
-
-        $totalEquity = (string) ($snapshot->total_equity_usdt ?? 10000);
-        $availableBalance = (string) ($snapshot->available_balance_usdt ?? 10000);
-
-        $openSymbols = DB::table('positions')
+        $realizedPnl = (float) DB::table('trades')->where('trading_mode', $tradingMode)->sum('net_pnl');
+        $openPosRows = DB::table('positions')
             ->join('trading_pairs', 'positions.trading_pair_id', '=', 'trading_pairs.id')
             ->where('positions.trading_mode', $tradingMode)
             ->where('positions.status', 'open')
-            ->pluck('trading_pairs.symbol')
-            ->all();
+            ->select('trading_pairs.symbol', 'positions.quantity', 'positions.current_price', 'positions.entry_price', 'positions.unrealized_pnl')
+            ->get();
+
+        $allocatedUsdt = 0.0;
+        $unrealizedPnl = 0.0;
+        $openSymbols = [];
+        foreach ($openPosRows as $pos) {
+            $openSymbols[] = $pos->symbol;
+            $px = (float) ($pos->current_price ?? $pos->entry_price);
+            $allocatedUsdt += (float) $pos->quantity * $px;
+            $unrealizedPnl += (float) ($pos->unrealized_pnl ?? 0);
+        }
+
+        $totalEquityVal = 10000.0 + $realizedPnl + $unrealizedPnl;
+        $availableVal = max(0.0, $totalEquityVal - $allocatedUsdt);
+        $totalEquity = (string) round($totalEquityVal, 8);
+        $availableBalance = (string) round($availableVal, 8);
 
         $baseUrl = rtrim((string) config('services.ai_engine.url', 'http://127.0.0.1:8001'), '/');
         $token = (string) config('services.ai_engine.token', '');
@@ -288,7 +306,10 @@ class BacktestingLab extends Component
 
     public function render()
     {
-        $strategies = DB::table('strategies')->orderBy('id')->get();
+        $strategies = DB::table('strategies')->where('is_enabled', true)->orderBy('id')->get();
+        if ($strategies->isEmpty()) {
+            $strategies = DB::table('strategies')->orderBy('id')->get();
+        }
         $pairs = DB::table('trading_pairs')->where('is_active', true)->orderBy('symbol')->get();
 
         $runs = DB::table('backtest_runs')
@@ -302,6 +323,7 @@ class BacktestingLab extends Component
                 'strategies.name as strategy_name',
                 'trading_pairs.symbol',
                 'backtest_results.net_profit',
+                'backtest_results.roi_pct',
                 'backtest_results.sharpe_ratio',
                 'backtest_results.max_drawdown_pct',
                 'backtest_results.profit_factor',
