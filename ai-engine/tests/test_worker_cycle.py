@@ -5,7 +5,7 @@ import pandas as pd
 from app.regimes.classifier import MarketRegime
 from app.strategies.base import SignalType
 from app.strategies.baseline import MeanReversionStrategy
-from app.worker import compute_trailing_stop, evaluate_sl_tp_exit
+from app.worker import compute_trailing_stop, evaluate_sl_tp_exit, select_best_backtested_strategy
 
 
 def test_worker_sl_tp_exit_evaluation():
@@ -52,3 +52,13 @@ def test_mean_reversion_respects_ema200_macro_filter():
     decision = MeanReversionStrategy().evaluate("BTC/USDT", df, MarketRegime.SIDEWAYS)
     assert decision.signal == SignalType.HOLD
     assert "ema200" in decision.explanation.lower()
+
+
+def test_multi_strategy_backtest_gate_rejects_losing_downtrend():
+    rows = [
+        {"open": 200.0 - i * 0.5, "high": 201.0 - i * 0.5, "low": 199.0 - i * 0.5, "close": 200.0 - i * 0.5, "volume": 100.0}
+        for i in range(120)
+    ]
+    best, results = select_best_backtested_strategy("BTC/USDT", pd.DataFrame(rows))
+    assert len(results) == 4
+    assert best is None

@@ -9,13 +9,19 @@ import httpx
 import pandas as pd
 import pymysql
 
+from app.backtesting.simulator import BacktestConfig, BacktestResult, RealisticBacktester
 from app.core.config import TradingMode, settings
 from app.core.logging import configure_logging, logger
 from app.indicators.technical import compute_all_indicators
 from app.regimes.classifier import RegimeClassifier
 from app.risk.engine import PortfolioState, RiskEngine, RiskPolicy
-from app.strategies.base import SignalType
-from app.strategies.baseline import AdaptiveStrategySelector
+from app.strategies.base import BaseStrategy, SignalType
+from app.strategies.baseline import (
+    AiSwingStrategy,
+    BreakoutStrategy,
+    MeanReversionStrategy,
+    TrendFollowingStrategy,
+)
 
 
 def _connect_db():
@@ -39,7 +45,7 @@ def evaluate_sl_tp_exit(
     close_on_any_net_profit: bool = False,
     min_net_profit_buffer: Decimal = Decimal("0.0030"),
 ) -> str | None:
-    """Return exit reason if SL, TP, net-profit lock (short-term), or time expiration triggers."""
+    """Return exit reason if SL, TP, net-profit lock, or time expiration triggers."""
     if stop_loss_price > Decimal("0") and current_price <= stop_loss_price:
         return "stop_loss"
     if take_profit_price > Decimal("0") and current_price >= take_profit_price:
@@ -73,6 +79,62 @@ def compute_trailing_stop(
         trail = current_price - Decimal("1.5") * atr
         return max(current_stop_loss, breakeven_plus, trail).quantize(Decimal("0.00000001"))
     return current_stop_loss
+
+
+def select_best_backtested_strategy(
+    symbol: str,
+    df_raw: pd.DataFrame,
+    strategies: list[BaseStrategy] | None = None,
+) -> tuple[BaseStrategy | None, list[BacktestResult]]:
+    """
+    Run backtests across all candidate strategies on recent candles and return the
+    best profitable strategy (net_profit > 0 and sharpe_ratio > 0), or None.
+    """
+    candidates = strategies or [
+        TrendFollowingStrategy(),
+        MeanReversionStrategy(),
+        BreakoutStrategy(),
+        AiSwingStrategy(),
+    ]
+    cfg = BacktestConfig(
+        initial_capital=Decimal("10000"),
+        fee_rate=Decimal("0.001"),
+        slippage_bps=Decimal("5.0"),
+        min_trades_for_validation=1,
+    )
+    backtester = RealisticBacktester(config=cfg)
+    results: list[BacktestResult] = []
+    best_strategy: BaseStrategy | None = None
+    best_score = Decimal("0")
+
+    for strat in candidates:
+        res = backtester.run(symbol, df_raw, strat, warmup_bars=min(60, max(20, len(df_raw) // 4)))
+        results.append(res)
+        if res.metrics.net_profit > Decimal("0") and res.metrics.sharpe_ratio > Decimal("0"):
+            score = res.metrics.net_profit * res.metrics.sharpe_ratio
+            if score > best_score:
+                best_score = score
+                best_strategy = strat
+
+    return best_strategy, results
+
+
+def refresh_best_ai_champion(cur, now_str: str) -> float:
+    """Ensure the best calibrated OOS model is marked champion and return its confidence."""
+    cur.execute(
+        """SELECT m.id, m.name, r.oos_roc_auc, r.brier_score
+           FROM ai_models m
+           JOIN model_training_runs r ON r.ai_model_id = m.id
+           WHERE r.status = 'completed' AND r.brier_score <= 0.45
+           ORDER BY r.oos_roc_auc DESC LIMIT 1"""
+    )
+    best = cur.fetchone()
+    if not best:
+        return 0.60
+    best_id, best_name, best_auc, _ = best
+    cur.execute("UPDATE ai_models SET status='shadow', updated_at=%s WHERE status='champion' AND id != %s", (now_str, best_id))
+    cur.execute("UPDATE ai_models SET status='champion', updated_at=%s WHERE id=%s", (now_str, best_id))
+    return max(0.55, min(0.85, float(best_auc or 0.60)))
 
 
 async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
@@ -118,16 +180,17 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
             stale_data_max_seconds=int(r_row[10]),
         )
 
+        champion_prob = refresh_best_ai_champion(cur, now_str)
+
         cur.execute("SELECT id, symbol, exchange_symbol FROM trading_pairs WHERE is_active = 1")
         pairs = cur.fetchall()
 
         classifier = RegimeClassifier()
-        selector = AdaptiveStrategySelector()
         risk_engine = RiskEngine(policy=policy)
 
         latest_prices: dict[int, Decimal] = {}
         latest_atrs: dict[int, Decimal] = {}
-        pair_data: list[tuple[int, str, pd.DataFrame]] = []
+        pair_data: list[tuple[int, str, pd.DataFrame, pd.DataFrame]] = []
 
         # 1. Ingest latest 1h candles & classify market regimes
         for pair_id, symbol, ex_symbol in pairs:
@@ -165,7 +228,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
             latest_prices[pair_id] = Decimal(str(round(float(df_ind.iloc[-1]["close"]), 8)))
             atr_val = float(df_ind.iloc[-1].get("atr_14", 0) or 0)
             latest_atrs[pair_id] = Decimal(str(round(atr_val, 8)))
-            pair_data.append((pair_id, symbol, df_ind))
+            pair_data.append((pair_id, symbol, df_raw, df_ind))
 
             assessment = classifier.classify(df_ind)
             cur.execute(
@@ -175,7 +238,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                 (pair_id, "1h", assessment.regime.value, float(assessment.confidence), float(assessment.volatility_score), float(assessment.trend_strength), json.dumps({"reason": assessment.reason}), now_str),
             )
 
-        # 2. Load per-symbol post-SL cooldowns (4 hours) to prevent instant re-entry churn
+        # 2. Load per-symbol post-SL cooldowns (4 hours)
         cooldown_cutoff = (now - timedelta(hours=4)).strftime("%Y-%m-%d %H:%M:%S")
         cur.execute(
             """SELECT DISTINCT tp.symbol FROM trades t
@@ -185,7 +248,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
         )
         cooldown_symbols: set[str] = {r[0] for r in cur.fetchall()}
 
-        # 3. Monitor open positions: ratchet trailing stop, update unrealized PnL, trigger SL/TP/Expiry
+        # 3. Monitor open positions: close automatically on SL, TP, net profit (profit_lock), or expiry
         cur.execute(
             """SELECT p.id, p.exchange_account_id, p.trading_pair_id, p.strategy_id,
                       p.quantity, p.entry_price, p.stop_loss_price, p.take_profit_price,
@@ -235,7 +298,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                 expires_at=short_exp,
                 now_utc=now,
                 entry_price=entry_px,
-                close_on_any_net_profit=(short_exp is not None),
+                close_on_any_net_profit=True,
             )
             if exit_reason is not None and mode_str == TradingMode.PAPER.value:
                 exit_px = (cur_px * Decimal("0.9995")).quantize(Decimal("0.00000001"))
@@ -300,7 +363,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
             else:
                 break
 
-        # 5. Evaluate new entries in Paper Mode if not halted or in cooldown
+        # 5. Evaluate new entries ONLY after running multi-strategy backtests & champion check
         if not emergency_stop and mode_str == TradingMode.PAPER.value:
             portfolio = PortfolioState(
                 total_equity_usdt=base_equity,
@@ -319,11 +382,16 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
             acc_id = acc_row[0] if acc_row else None
 
             if acc_id is not None:
-                for p_id, sym, df_ind in pair_data:
+                for p_id, sym, df_raw, df_ind in pair_data:
                     if sym in open_symbols or sym in cooldown_symbols:
                         continue
+
                     regime = classifier.classify(df_ind).regime
-                    decision = selector.select(sym, df_ind, regime)
+                    best_strat, _ = select_best_backtested_strategy(sym, df_raw)
+                    if best_strat is None:
+                        continue
+
+                    decision = best_strat.evaluate(sym, df_ind, regime, ml_prob_positive=champion_prob)
                     if decision.signal != SignalType.BUY:
                         continue
 
@@ -358,7 +426,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                         (acc_id, p_id, strat_id, mode_str, float(approval.position_qty), float(fill_px), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(fee), now_str, now_str, now_str),
                     )
                     open_symbols.append(sym)
-                    logger.info("worker_paper_entry", symbol=sym, qty=str(approval.position_qty), price=str(fill_px))
+                    logger.info("worker_backtest_gated_entry", symbol=sym, strategy=decision.strategy_code, qty=str(approval.position_qty), price=str(fill_px))
 
         # 6. Record portfolio snapshot with real drawdown
         dd_pct = ((peak_equity - base_equity) / peak_equity * Decimal("100")) if peak_equity > Decimal("0") and base_equity < peak_equity else Decimal("0")
