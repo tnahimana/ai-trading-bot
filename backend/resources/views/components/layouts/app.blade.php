@@ -1,16 +1,20 @@
 <!DOCTYPE html>
-<html lang="en"
-      x-data="{ darkMode: localStorage.getItem('nexus_theme') !== 'light' }"
-      x-init="$watch('darkMode', val => document.documentElement.classList.toggle('dark', val)); document.documentElement.classList.toggle('dark', darkMode)"
-      :class="{ 'dark': darkMode }">
+<html lang="en">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{{ $title ?? 'Nexus AI Trader' }} — Institutional Crypto Platform</title>
     <script>
-        if (localStorage.getItem('nexus_theme') !== 'light') {
-            document.documentElement.classList.add('dark');
+        window.applyNexusTheme = function () {
+            const isDark = localStorage.getItem('nexus_theme') !== 'light';
+            document.documentElement.classList.toggle('dark', isDark);
+            return isDark;
+        };
+        window.applyNexusTheme();
+        if (!window.__nexusThemeListenerBound) {
+            window.__nexusThemeListenerBound = true;
+            document.addEventListener('livewire:navigated', () => window.applyNexusTheme());
         }
     </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
@@ -65,9 +69,11 @@
             </nav>
 
             <div class="p-4 border-t border-slate-200 dark:border-[#1a2747] text-xs space-y-3">
-                <div class="flex items-center justify-between">
+                <div class="flex items-center justify-between"
+                     x-data="{ darkMode: localStorage.getItem('nexus_theme') !== 'light' }"
+                     x-on:livewire:navigated.window="darkMode = window.applyNexusTheme()">
                     <span class="text-slate-400">Theme</span>
-                    <button @click="darkMode = !darkMode; localStorage.setItem('nexus_theme', darkMode ? 'dark' : 'light')"
+                    <button @click="darkMode = !darkMode; localStorage.setItem('nexus_theme', darkMode ? 'dark' : 'light'); window.applyNexusTheme()"
                             class="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] text-slate-700 dark:text-slate-300 transition">
                         <span x-text="darkMode ? 'Dark Navy' : 'Light'"></span>
                     </button>
