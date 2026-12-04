@@ -190,53 +190,56 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
 
         latest_prices: dict[int, Decimal] = {}
         latest_atrs: dict[int, Decimal] = {}
-        pair_data: list[tuple[int, str, pd.DataFrame, pd.DataFrame]] = []
+        pair_data: list[tuple[int, str, str, pd.DataFrame, pd.DataFrame]] = []
 
-        # 1. Ingest latest 1h candles & classify market regimes
+        # 1. Ingest latest 1h & 15m candles & classify market regimes
         for pair_id, symbol, ex_symbol in pairs:
-            resp = await http.get(
-                "https://data-api.binance.vision/api/v3/klines",
-                params={"symbol": ex_symbol, "interval": "1h", "limit": 250},
-            )
-            if resp.status_code != 200:
-                continue
-            ohlcv = resp.json()
-            if len(ohlcv) < 60:
-                continue
-
-            rows = [
-                (
-                    pair_id, "1h",
-                    datetime.fromtimestamp(int(k[0]) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
-                    float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), float(k[7]), int(k[8]),
+            for tf in ("1h", "15m"):
+                resp = await http.get(
+                    "https://data-api.binance.vision/api/v3/klines",
+                    params={"symbol": ex_symbol, "interval": tf, "limit": 250},
                 )
-                for k in ohlcv
-            ]
-            cur.executemany(
-                """INSERT INTO market_candles
-                   (trading_pair_id, timeframe, open_time, open, high, low, close, volume, quote_volume, trades_count)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                   ON DUPLICATE KEY UPDATE high=VALUES(high), low=VALUES(low), close=VALUES(close), volume=VALUES(volume)""",
-                rows,
-            )
+                if resp.status_code != 200:
+                    continue
+                ohlcv = resp.json()
+                if len(ohlcv) < 60:
+                    continue
 
-            df_raw = pd.DataFrame(
-                [(float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])) for k in ohlcv],
-                columns=["open", "high", "low", "close", "volume"],
-            )
-            df_ind = compute_all_indicators(df_raw)
-            latest_prices[pair_id] = Decimal(str(round(float(df_ind.iloc[-1]["close"]), 8)))
-            atr_val = float(df_ind.iloc[-1].get("atr_14", 0) or 0)
-            latest_atrs[pair_id] = Decimal(str(round(atr_val, 8)))
-            pair_data.append((pair_id, symbol, df_raw, df_ind))
+                rows = [
+                    (
+                        pair_id, tf,
+                        datetime.fromtimestamp(int(k[0]) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                        float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), float(k[7]), int(k[8]),
+                    )
+                    for k in ohlcv
+                ]
+                cur.executemany(
+                    """INSERT INTO market_candles
+                       (trading_pair_id, timeframe, open_time, open, high, low, close, volume, quote_volume, trades_count)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       ON DUPLICATE KEY UPDATE high=VALUES(high), low=VALUES(low), close=VALUES(close), volume=VALUES(volume)""",
+                    rows,
+                )
 
-            assessment = classifier.classify(df_ind)
-            cur.execute(
-                """INSERT INTO market_regimes
-                   (trading_pair_id, timeframe, regime, confidence, volatility_score, trend_strength, diagnostics, detected_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
-                (pair_id, "1h", assessment.regime.value, float(assessment.confidence), float(assessment.volatility_score), float(assessment.trend_strength), json.dumps({"reason": assessment.reason}), now_str),
-            )
+                df_raw = pd.DataFrame(
+                    [(float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])) for k in ohlcv],
+                    columns=["open", "high", "low", "close", "volume"],
+                )
+                df_ind = compute_all_indicators(df_raw)
+                pair_data.append((pair_id, symbol, tf, df_raw, df_ind))
+
+                if tf == "1h":
+                    latest_prices[pair_id] = Decimal(str(round(float(df_ind.iloc[-1]["close"]), 8)))
+                    atr_val = float(df_ind.iloc[-1].get("atr_14", 0) or 0)
+                    latest_atrs[pair_id] = Decimal(str(round(atr_val, 8)))
+
+                    assessment = classifier.classify(df_ind)
+                    cur.execute(
+                        """INSERT INTO market_regimes
+                           (trading_pair_id, timeframe, regime, confidence, volatility_score, trend_strength, diagnostics, detected_at)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                        (pair_id, "1h", assessment.regime.value, float(assessment.confidence), float(assessment.volatility_score), float(assessment.trend_strength), json.dumps({"reason": assessment.reason}), now_str),
+                    )
 
         # 2. Load per-symbol post-SL cooldowns (4 hours)
         cooldown_cutoff = (now - timedelta(hours=4)).strftime("%Y-%m-%d %H:%M:%S")
@@ -298,7 +301,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                 expires_at=short_exp,
                 now_utc=now,
                 entry_price=entry_px,
-                close_on_any_net_profit=(short_exp is not None),
+                close_on_any_net_profit=True,
             )
             if exit_reason is not None and mode_str == TradingMode.PAPER.value:
                 exit_px = (cur_px * Decimal("0.9995")).quantize(Decimal("0.00000001"))
@@ -381,13 +384,16 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
             acc_row = cur.fetchone()
             acc_id = acc_row[0] if acc_row else None
 
+            backtests_run = 0
+            entries_opened = 0
             if acc_id is not None:
-                for p_id, sym, df_raw, df_ind in pair_data:
+                for p_id, sym, tf, df_raw, df_ind in pair_data:
                     if sym in open_symbols or sym in cooldown_symbols:
                         continue
 
                     regime = classifier.classify(df_ind).regime
-                    best_strat, _ = select_best_backtested_strategy(sym, df_raw)
+                    best_strat, bt_results = select_best_backtested_strategy(sym, df_raw)
+                    backtests_run += len(bt_results)
                     if best_strat is None:
                         continue
 
@@ -426,7 +432,10 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                         (acc_id, p_id, strat_id, mode_str, float(approval.position_qty), float(fill_px), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(fee), now_str, now_str, now_str),
                     )
                     open_symbols.append(sym)
-                    logger.info("worker_backtest_gated_entry", symbol=sym, strategy=decision.strategy_code, qty=str(approval.position_qty), price=str(fill_px))
+                    entries_opened += 1
+                    logger.info("worker_backtest_gated_entry", symbol=sym, timeframe=tf, strategy=decision.strategy_code, qty=str(approval.position_qty), price=str(fill_px))
+
+            logger.info("worker_autonomous_scan", backtests_run=backtests_run, entries_opened=entries_opened, open_positions=len(open_symbols))
 
         # 6. Record portfolio snapshot with real drawdown
         dd_pct = ((peak_equity - base_equity) / peak_equity * Decimal("100")) if peak_equity > Decimal("0") and base_equity < peak_equity else Decimal("0")
