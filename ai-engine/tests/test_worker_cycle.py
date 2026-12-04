@@ -22,6 +22,12 @@ def test_worker_sl_tp_exit_evaluation():
     assert evaluate_sl_tp_exit(Decimal("50500.00"), sl, tp, expires_at=now + timedelta(minutes=10), now_utc=now) is None
     assert evaluate_sl_tp_exit(Decimal("50500.00"), sl, tp, expires_at=now - timedelta(seconds=1), now_utc=now) == "time_expired"
 
+    # Short-term trade closes on net profit (>= +0.30% to clear fees/slippage), not at +0.10%
+    entry = Decimal("50000.00")
+    fut = now + timedelta(minutes=10)
+    assert evaluate_sl_tp_exit(Decimal("50050.00"), sl, tp, expires_at=fut, now_utc=now, entry_price=entry, close_on_any_net_profit=True) is None
+    assert evaluate_sl_tp_exit(Decimal("50160.00"), sl, tp, expires_at=fut, now_utc=now, entry_price=entry, close_on_any_net_profit=True) == "profit_lock"
+
 
 def test_trailing_stop_ratchets_up_only_when_in_profit():
     entry = Decimal("50000.00")

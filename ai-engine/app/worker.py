@@ -35,12 +35,22 @@ def evaluate_sl_tp_exit(
     take_profit_price: Decimal,
     expires_at: datetime | None = None,
     now_utc: datetime | None = None,
+    entry_price: Decimal | None = None,
+    close_on_any_net_profit: bool = False,
+    min_net_profit_buffer: Decimal = Decimal("0.0030"),
 ) -> str | None:
-    """Return exit reason if stop-loss, take-profit, or time expiration is triggered, else None."""
+    """Return exit reason if SL, TP, net-profit lock (short-term), or time expiration triggers."""
     if stop_loss_price > Decimal("0") and current_price <= stop_loss_price:
         return "stop_loss"
     if take_profit_price > Decimal("0") and current_price >= take_profit_price:
         return "take_profit"
+    if (
+        close_on_any_net_profit
+        and entry_price is not None
+        and entry_price > Decimal("0")
+        and current_price >= entry_price * (Decimal("1") + min_net_profit_buffer)
+    ):
+        return "profit_lock"
     if expires_at is not None:
         exp = expires_at.replace(tzinfo=timezone.utc) if expires_at.tzinfo is None else expires_at
         ref_now = now_utc or datetime.now(timezone.utc)
@@ -218,7 +228,15 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                 )
 
             unrealized = (cur_px - entry_px) * qty
-            exit_reason = evaluate_sl_tp_exit(cur_px, sl_px, tp_px, expires_at=short_exp, now_utc=now)
+            exit_reason = evaluate_sl_tp_exit(
+                cur_px,
+                sl_px,
+                tp_px,
+                expires_at=short_exp,
+                now_utc=now,
+                entry_price=entry_px,
+                close_on_any_net_profit=(short_exp is not None),
+            )
             if exit_reason is not None and mode_str == TradingMode.PAPER.value:
                 exit_px = (cur_px * Decimal("0.9995")).quantize(Decimal("0.00000001"))
                 exit_fee = (exit_px * qty * Decimal("0.001")).quantize(Decimal("0.00000001"))
