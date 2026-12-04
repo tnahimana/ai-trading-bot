@@ -1,10 +1,18 @@
 <!DOCTYPE html>
-<html lang="en" x-data="{ darkMode: localStorage.getItem('nexus_theme') !== 'light' }" :class="{ 'dark': darkMode }">
+<html lang="en"
+      x-data="{ darkMode: localStorage.getItem('nexus_theme') !== 'light' }"
+      x-init="$watch('darkMode', val => document.documentElement.classList.toggle('dark', val)); document.documentElement.classList.toggle('dark', darkMode)"
+      :class="{ 'dark': darkMode }">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{{ $title ?? 'Nexus AI Trader' }} — Institutional Crypto Platform</title>
+    <script>
+        if (localStorage.getItem('nexus_theme') !== 'light') {
+            document.documentElement.classList.add('dark');
+        }
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <link rel="icon" href="/favicon.ico" sizes="32x32">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
