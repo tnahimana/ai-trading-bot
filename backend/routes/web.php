@@ -1,6 +1,7 @@
 <?php
 
 use App\Livewire\AiIntelligenceCenter;
+use App\Livewire\AutonomousTradingCenter;
 use App\Livewire\BacktestingLab;
 use App\Livewire\Overview;
 use App\Livewire\RiskManagementCenter;
@@ -37,6 +38,7 @@ Route::post('/logout', function (Request $request) {
 Route::middleware(['auth'])->group(function () {
     Route::get('/', Overview::class)->name('dashboard.overview');
     Route::get('/terminal', TradingTerminal::class)->name('dashboard.terminal');
+    Route::get('/autonomous', AutonomousTradingCenter::class)->name('dashboard.autonomous');
     Route::get('/ai-center', AiIntelligenceCenter::class)->name('dashboard.ai-center');
     Route::get('/strategies', StrategyManagement::class)->name('dashboard.strategies');
     Route::get('/backtesting', BacktestingLab::class)->name('dashboard.backtesting');

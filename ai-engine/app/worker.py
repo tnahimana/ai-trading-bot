@@ -24,6 +24,10 @@ from app.strategies.baseline import (
 )
 from app.strategies.intelligence import MarketOpportunityScanner, StrategyIntelligenceEngine
 from app.strategies.quality import ExpectancyEngine, SignalQualityEngine
+from app.strategies.v2_entries import IntelligentPullbackStrategy, RelativeStrengthMomentumStrategy
+from app.initiation.orchestrator import AutoTradeInitiationService
+from app.initiation.scoring import EntryOpportunityScore, RejectionCode
+from app.initiation.timing_and_execution import EntryState, EntryTimingEngine, OrderExecutionEngine
 
 
 def _connect_db():
@@ -190,6 +194,8 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
             "mean_reversion": MeanReversionStrategy(),
             "breakout": BreakoutStrategy(),
             "ai_swing": AiSwingStrategy(),
+            "pullback": IntelligentPullbackStrategy(),
+            "relative_strength": RelativeStrengthMomentumStrategy(),
         }
         cur.execute("SELECT code FROM strategies WHERE is_enabled = 1")
         enabled_codes = {r[0] for r in cur.fetchall()}
@@ -420,8 +426,10 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
         ]
         active_strategies = [s for s in enabled_strategies if s.code not in suspended_strats]
 
-        # 5. Evaluate new entries ONLY after MTF, backtest, SignalQuality, Expectancy & Risk gates
-        if not emergency_stop and mode_str == TradingMode.PAPER.value:
+        auto_enabled = bot_cfg.get("auto_trading_enabled", "true") == "true"
+
+        # 5. Evaluate new entries ONLY after MTF, backtest, V2 Scoring, Expectancy, Timing & Risk gates
+        if auto_enabled and not emergency_stop and mode_str == TradingMode.PAPER.value:
             portfolio = PortfolioState(
                 total_equity_usdt=base_equity,
                 available_balance_usdt=avail_balance,
@@ -443,50 +451,88 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
             acc_row = cur.fetchone()
             acc_id = acc_row[0] if acc_row else None
 
+            orchestrator = AutoTradeInitiationService(
+                classifier=classifier,
+                scorer=EntryOpportunityScore(threshold=70.0),
+                expectancy_engine=expectancy_engine,
+                timing_engine=EntryTimingEngine(),
+                risk_engine=risk_engine,
+                execution_engine=OrderExecutionEngine(),
+            )
+
             backtests_run = 0
             entries_opened = 0
+            discovered_count = 0
+            waiting_count = 0
+            approved_candidates = []
+            rejected_records = []
+
             if acc_id is not None and active_strategies:
                 for p_id, sym, tf, df_raw, df_ind in pair_data:
                     if sym in open_symbols or sym in cooldown_symbols:
                         continue
 
+                    regime = classifier.classify(df_ind).regime
                     opp = scanner.score_pair(sym, df_ind, open_symbols=open_symbols)
                     if not opp.eligible:
+                        if tf == "1h":
+                            rejected_records.append((sym, "scanner", regime.value, opp.score, champion_prob, 0.0, "REJECTED", RejectionCode.MARKET_REGIME_UNFAVORABLE.value, opp.reason[:250], 45.0, opp.score, now_str, now_str, now_str))
                         continue
 
-                    mtf_ok, _ = classifier.confirm_multi_timeframe(
+                    mtf_ok, mtf_reason = classifier.confirm_multi_timeframe(
                         df_4h=htf_4h.get(sym),
                         df_1d=htf_1d.get(sym),
                         btc_df_1h=btc_1h_df if sym != "BTC/USDT" else None,
                     )
                     if not mtf_ok:
+                        if tf == "1h":
+                            rejected_records.append((sym, "mtf_filter", regime.value, opp.score, champion_prob, 0.0, "REJECTED", RejectionCode.MARKET_REGIME_UNFAVORABLE.value, mtf_reason[:250], 1.0, 0.0, now_str, now_str, now_str))
                         continue
 
-                    regime = classifier.classify(df_ind).regime
                     best_strat, bt_results = select_best_backtested_strategy(sym, df_raw, strategies=active_strategies)
                     backtests_run += len(bt_results)
                     if best_strat is None:
+                        if tf == "1h":
+                            rejected_records.append((sym, "backtest_gate", regime.value, opp.score, champion_prob, 0.0, "REJECTED", RejectionCode.NEGATIVE_EXPECTANCY.value, "No strategy passed positive backtest Net Profit & Sharpe.", 0.0, 0.0, now_str, now_str, now_str))
                         continue
 
                     decision = best_strat.evaluate(sym, df_ind, regime, ml_prob_positive=champion_prob)
                     if decision.signal != SignalType.BUY:
                         continue
 
-                    adx_val = float(df_ind.iloc[-1].get("adx_14", 0) or 0)
-                    qual = quality_engine.evaluate(decision, regime, adx=adx_val, mtf_confirmed=mtf_ok)
-                    if not qual.passed:
-                        continue
+                    discovered_count += 1
+                    evaluated = orchestrator.evaluate_candidate(
+                        decision=decision,
+                        df_ind=df_ind,
+                        portfolio=portfolio,
+                        market_data_ts=now,
+                        ai_probability=champion_prob,
+                        mtf_aligned=mtf_ok,
+                        now_utc=now,
+                    )
+                    if evaluated.state == EntryState.WAITING_FOR_CONFIRMATION:
+                        waiting_count += 1
+                        rejected_records.append((sym, decision.strategy_code, regime.value, evaluated.score_result.total_score, champion_prob, float(evaluated.expectancy.expected_net_return), evaluated.state.value, RejectionCode.SIGNAL_SCORE_TOO_LOW.value, evaluated.rejection_reason[:250], 70.0, evaluated.score_result.total_score, now_str, now_str, now_str))
+                    elif evaluated.state == EntryState.RISK_APPROVED:
+                        approved_candidates.append((p_id, evaluated))
+                    else:
+                        r_code = evaluated.rejection_code.value if evaluated.rejection_code else RejectionCode.SIGNAL_SCORE_TOO_LOW.value
+                        rejected_records.append((sym, decision.strategy_code, regime.value, evaluated.score_result.total_score, champion_prob, float(evaluated.expectancy.expected_net_return), evaluated.state.value, r_code, evaluated.rejection_reason[:250], 70.0, evaluated.score_result.total_score, now_str, now_str, now_str))
 
-                    exp_res = expectancy_engine.evaluate(decision, calibrated_prob_win=champion_prob)
-                    if not exp_res.approved:
+                # Prioritize top risk-adjusted candidates
+                approved_candidates.sort(key=lambda item: item[1].priority_rank, reverse=True)
+                for p_id, ev in approved_candidates:
+                    sym = ev.symbol
+                    if sym in open_symbols:
                         continue
-
-                    approval = risk_engine.evaluate_entry(decision, portfolio, now, now)
-                    if not approval.approved:
+                    decision = ev.decision
+                    approval = ev.risk_approval
+                    exp_res = ev.expectancy
+                    if approval is None:
                         continue
 
                     indicators_meta = dict(decision.indicators)
-                    indicators_meta["signal_quality"] = qual.score
+                    indicators_meta["opportunity_score"] = ev.score_result.total_score
                     indicators_meta["expected_net_return"] = float(exp_res.expected_net_return)
                     indicators_meta["calibrated_prob"] = exp_res.probability_of_profit
 
@@ -501,7 +547,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                         """INSERT INTO trading_signals
                            (idempotency_key, trading_pair_id, strategy_id, trading_mode, `signal`, market_regime, confidence, expected_net_return, estimated_downside_risk, entry_price, stop_loss_price, take_profit_price, suggested_position_size, technical_indicators, explanation, status, expires_at, created_at, updated_at)
                            VALUES (%s, %s, %s, %s, 'BUY', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'executed', %s, %s, %s)""",
-                        (c_oid, p_id, strat_id, mode_str, regime.value, float(decision.confidence), float(exp_res.expected_net_return), float(exp_res.expected_downside), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(approval.position_qty), json.dumps(indicators_meta), decision.explanation, now_str, now_str, now_str),
+                        (c_oid, p_id, strat_id, mode_str, ev.regime.value, float(decision.confidence), float(exp_res.expected_net_return), float(exp_res.expected_downside), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(approval.position_qty), json.dumps(indicators_meta), decision.explanation, now_str, now_str, now_str),
                     )
                     sig_id = cur.lastrowid
                     cur.execute(
@@ -518,7 +564,26 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                     )
                     open_symbols.append(sym)
                     entries_opened += 1
-                    logger.info("worker_backtest_gated_entry", symbol=sym, timeframe=tf, strategy=decision.strategy_code, qty=str(approval.position_qty), price=str(fill_px))
+                    logger.info("worker_backtest_gated_entry", symbol=sym, strategy=decision.strategy_code, score=ev.score_result.total_score, qty=str(approval.position_qty), price=str(fill_px))
+
+            # Persist structured rejections & scan run telemetry (non-blocking if migration pending)
+            try:
+                if rejected_records:
+                    cur.executemany(
+                        """INSERT INTO signal_rejections
+                           (symbol, strategy_code, market_regime, opportunity_score, ai_probability, expected_net_return, entry_state, rejection_code, rejection_reason, threshold_value, observed_value, evaluated_at, created_at, updated_at)
+                           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                        rejected_records[:25],
+                    )
+                next_scan_str = (now + timedelta(seconds=60)).strftime("%Y-%m-%d %H:%M:%S")
+                cur.execute(
+                    """INSERT INTO autonomous_scan_runs
+                       (trading_mode, monitored_pairs, opportunities_discovered, opportunities_waiting, opportunities_approved, opportunities_rejected, orders_executed, worker_status, scanned_at, next_scan_at, created_at, updated_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                    (mode_str, len(pairs), discovered_count, waiting_count, len(approved_candidates), len(rejected_records), entries_opened, "healthy" if auto_enabled else "paused", now_str, next_scan_str, now_str, now_str),
+                )
+            except Exception:
+                pass
 
             logger.info("worker_autonomous_scan", backtests_run=backtests_run, entries_opened=entries_opened, open_positions=len(open_symbols))
 
