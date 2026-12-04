@@ -267,6 +267,24 @@ class TradingTerminal extends Component
             ->select('trade_orders.*', 'trading_pairs.symbol')
             ->get();
 
+        $chartMarkers = $activePair
+            ? DB::table('trade_orders')
+                ->where('trading_pair_id', $activePair->id)
+                ->where('status', 'filled')
+                ->orderBy('created_at')
+                ->limit(50)
+                ->get()
+                ->map(static fn ($o) => [
+                    'time' => Carbon::parse($o->created_at, 'UTC')->timestamp,
+                    'position' => $o->side === 'BUY' ? 'belowBar' : 'aboveBar',
+                    'color' => $o->side === 'BUY' ? '#10b981' : '#ef4444',
+                    'shape' => $o->side === 'BUY' ? 'arrowUp' : 'arrowDown',
+                    'text' => $o->side,
+                ])
+                ->values()
+                ->all()
+            : [];
+
         $openPositions = DB::table('positions')
             ->join('trading_pairs', 'positions.trading_pair_id', '=', 'trading_pairs.id')
             ->where('positions.status', 'open')
@@ -280,6 +298,7 @@ class TradingTerminal extends Component
             'activePair' => $activePair,
             'candles' => $candles,
             'chartCandles' => $chartCandles,
+            'chartMarkers' => $chartMarkers,
             'recentSignals' => $recentSignals,
             'recentOrders' => $recentOrders,
             'openPositions' => $openPositions,

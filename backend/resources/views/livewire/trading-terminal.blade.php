@@ -47,18 +47,21 @@
         @endif
     </form>
 
-    <div class="p-4 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]"
+    <div class="grid grid-cols-1 lg:grid-cols-4 gap-4"
          x-data="{
             chartInstance: null,
             liveClose: {{ $candles->isNotEmpty() ? (float) $candles->last()->close : 0 }},
             streamConnected: false,
-            renderAndStream(data, symbol, tf) {
+            asks: [],
+            bids: [],
+            renderAndStream(data, markers, symbol, tf) {
                 const el = this.$refs.chartContainer;
                 if (!el || !window.NexusCharts) return;
                 if (!this.chartInstance) {
-                    this.chartInstance = window.NexusCharts.createCandlestickChart(el, data);
+                    this.chartInstance = window.NexusCharts.createCandlestickChart(el, data, markers);
                 } else {
                     this.chartInstance.series.setData(data);
+                    window.NexusCharts.setMarkers(this.chartInstance, markers);
                 }
                 if (data.length > 0) {
                     this.liveClose = data[data.length - 1].close;
@@ -67,22 +70,50 @@
                     this.liveClose = bar.close;
                     this.streamConnected = true;
                 });
+                window.NexusCharts.connectOrderBook(this.chartInstance, symbol, (depth) => {
+                    this.asks = depth.asks;
+                    this.bids = depth.bids;
+                });
             }
          }"
-         x-init="$nextTick(() => renderAndStream(@js($chartCandles), @js($selectedSymbol), @js($timeframe)))"
-         x-effect="renderAndStream(@js($chartCandles), @js($selectedSymbol), @js($timeframe))">
-        <div x-ref="chartContainer" class="w-full h-[420px]" wire:ignore></div>
-        @if ($candles->isEmpty())
-            <p class="mt-2 text-xs text-slate-400">Waiting for live WebSocket candles for {{ $selectedSymbol }} ({{ $timeframe }}). Historical candles are preloaded for 15m, 1h, 4h, and 1d.</p>
-        @else
-            <div class="mt-2 flex items-center justify-between text-xs text-slate-400 font-mono">
-                <span>
-                    {{ $selectedSymbol }} ({{ $timeframe }}) — {{ $candles->count() }} candles
-                    <span class="ml-2 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400" x-show="streamConnected">LIVE WS</span>
-                </span>
-                <span>Latest Close: $<span x-text="Number(liveClose).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })"></span></span>
+         x-init="$nextTick(() => renderAndStream(@js($chartCandles), @js($chartMarkers), @js($selectedSymbol), @js($timeframe)))"
+         x-effect="renderAndStream(@js($chartCandles), @js($chartMarkers), @js($selectedSymbol), @js($timeframe))">
+        <div class="lg:col-span-3 p-4 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
+            <div x-ref="chartContainer" class="w-full h-[420px]" wire:ignore></div>
+            @if ($candles->isEmpty())
+                <p class="mt-2 text-xs text-slate-400">Waiting for live WebSocket candles for {{ $selectedSymbol }} ({{ $timeframe }}).</p>
+            @else
+                <div class="mt-2 flex items-center justify-between text-xs text-slate-400 font-mono">
+                    <span>
+                        {{ $selectedSymbol }} ({{ $timeframe }}) — {{ $candles->count() }} candles
+                        <span class="ml-2 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400" x-show="streamConnected">LIVE WS</span>
+                    </span>
+                    <span>Latest Close: $<span x-text="Number(liveClose).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })"></span></span>
+                </div>
+            @endif
+        </div>
+
+        <!-- Live Order Book Depth -->
+        <div class="p-4 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] flex flex-col justify-between">
+            <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Order Book ({{ $selectedSymbol }})</div>
+            <div class="space-y-1 font-mono text-[11px] tabular-nums">
+                <template x-for="ask in asks" :key="ask[0]">
+                    <div class="flex justify-between text-rose-400">
+                        <span x-text="Number(ask[0]).toFixed(2)"></span>
+                        <span class="text-slate-400" x-text="Number(ask[1]).toFixed(4)"></span>
+                    </div>
+                </template>
+                <div class="py-1.5 my-1 border-y border-slate-200 dark:border-[#1a2747] text-center font-bold text-slate-200">
+                    $<span x-text="Number(liveClose).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })"></span>
+                </div>
+                <template x-for="bid in bids" :key="bid[0]">
+                    <div class="flex justify-between text-emerald-400">
+                        <span x-text="Number(bid[0]).toFixed(2)"></span>
+                        <span class="text-slate-400" x-text="Number(bid[1]).toFixed(4)"></span>
+                    </div>
+                </template>
             </div>
-        @endif
+        </div>
     </div>
 
     <div class="p-4 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]" wire:poll.5s>

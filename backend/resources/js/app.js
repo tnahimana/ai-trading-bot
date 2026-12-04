@@ -1,7 +1,7 @@
-import { createChart, ColorType, CandlestickSeries, AreaSeries } from 'lightweight-charts';
+import { createChart, createSeriesMarkers, ColorType, CandlestickSeries, AreaSeries } from 'lightweight-charts';
 
 window.NexusCharts = {
-    createCandlestickChart(container, candles = []) {
+    createCandlestickChart(container, candles = [], markers = []) {
         if (!container) return null;
         const chart = createChart(container, {
             layout: {
@@ -30,12 +30,20 @@ window.NexusCharts = {
             chart.timeScale().scrollToRealTime();
         }
 
+        const markersPlugin = createSeriesMarkers(series, markers);
+
         const resizeObserver = new ResizeObserver(() => {
             chart.applyOptions({ width: container.clientWidth });
         });
         resizeObserver.observe(container);
 
-        return { chart, series, ws: null, pollTimer: null };
+        return { chart, series, markersPlugin, ws: null, pollTimer: null, depthTimer: null };
+    },
+
+    setMarkers(chartInstance, markers = []) {
+        if (chartInstance && chartInstance.markersPlugin) {
+            chartInstance.markersPlugin.setMarkers(markers);
+        }
     },
 
     connectKlineStream(chartInstance, symbol, timeframe, onTick) {
@@ -113,10 +121,7 @@ window.NexusCharts = {
                     } catch (_) {}
                 };
 
-                ws.onerror = () => {
-                    ws.close();
-                };
-
+                ws.onerror = () => ws.close();
                 ws.onclose = () => {
                     if (!receivedMessage) {
                         connectAt(idx + 1);
@@ -132,6 +137,30 @@ window.NexusCharts = {
         };
 
         connectAt(0);
+    },
+
+    connectOrderBook(chartInstance, symbol, onDepth) {
+        if (!chartInstance || !symbol || typeof onDepth !== 'function') return;
+        if (chartInstance.depthTimer) {
+            clearInterval(chartInstance.depthTimer);
+            chartInstance.depthTimer = null;
+        }
+        const exchangeSymbol = symbol.replace('/', '').toUpperCase();
+        const fetchDepth = async () => {
+            try {
+                const res = await fetch(
+                    `https://data-api.binance.vision/api/v3/depth?symbol=${exchangeSymbol}&limit=8`
+                );
+                if (!res.ok) return;
+                const data = await res.json();
+                onDepth({
+                    asks: (data.asks || []).slice(0, 8).reverse(),
+                    bids: (data.bids || []).slice(0, 8),
+                });
+            } catch (_) {}
+        };
+        fetchDepth();
+        chartInstance.depthTimer = setInterval(fetchDepth, 3000);
     },
 
     createEquityChart(container, points = []) {

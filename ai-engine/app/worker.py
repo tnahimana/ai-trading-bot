@@ -298,7 +298,7 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                 expires_at=short_exp,
                 now_utc=now,
                 entry_price=entry_px,
-                close_on_any_net_profit=True,
+                close_on_any_net_profit=(short_exp is not None),
             )
             if exit_reason is not None and mode_str == TradingMode.PAPER.value:
                 exit_px = (cur_px * Decimal("0.9995")).quantize(Decimal("0.00000001"))
