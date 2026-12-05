@@ -616,17 +616,63 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
         conn.close()
 
 
-async def run_forex_cycle() -> dict[str, object]:
-    """Evaluate Forex session, news blackouts, global 2-FX/2-Crypto limits, and paper account state."""
+async def run_forex_cycle(http: httpx.AsyncClient | None = None) -> dict[str, object]:
+    """Evaluate Forex session, refresh public FX quotes/strength, check news blackouts & global risk."""
     now = datetime.now(timezone.utc)
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
     session_status = ForexSessionEngine().evaluate(now)
-    if not session_status.market_open or session_status.is_rollover:
-        logger.info("forex_cycle_skipped_session", session=session_status.primary_session.value, reason=session_status.reason)
-        return {"executed": False, "reason": session_status.reason, "session": session_status.primary_session.value}
 
     conn = _connect_db()
     cur = conn.cursor()
     try:
+        # Refresh latest public FX quotes & currency strength for live dashboard telemetry
+        if http is not None:
+            yahoo_map = {
+                "EUR/USD": ("EURUSD=X", 0.00012, 5),
+                "GBP/USD": ("GBPUSD=X", 0.00015, 5),
+                "USD/JPY": ("USDJPY=X", 0.014, 3),
+                "USD/CHF": ("USDCHF=X", 0.00016, 5),
+                "AUD/USD": ("AUDUSD=X", 0.00014, 5),
+                "USD/CAD": ("USDCAD=X", 0.00017, 5),
+                "NZD/USD": ("NZDUSD=X", 0.00018, 5),
+            }
+            pair_frames: dict[str, pd.DataFrame] = {}
+            for sym, (ticker, spr, prec) in yahoo_map.items():
+                try:
+                    resp = await http.get(
+                        f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1h&range=5d",
+                        headers={"User-Agent": "Mozilla/5.0"},
+                        timeout=6.0,
+                    )
+                    if resp.status_code == 200:
+                        res = resp.json().get("chart", {}).get("result", [{}])[0]
+                        closes = [c for c in res.get("indicators", {}).get("quote", [{}])[0].get("close", []) if c is not None]
+                        if len(closes) >= 2:
+                            last_px = float(closes[-1])
+                            bid = round(last_px - spr / 2.0, prec)
+                            ask = round(last_px + spr / 2.0, prec)
+                            pip_sz = 0.01 if "JPY" in sym else 0.0001
+                            spr_pips = round((ask - bid) / pip_sz, 2)
+                            cur.execute(
+                                "UPDATE trading_instruments SET last_bid=%s, last_ask=%s, spread_pips=%s, updated_at=%s WHERE symbol=%s",
+                                (bid, ask, spr_pips, now_str, sym),
+                            )
+                            pair_frames[sym] = pd.DataFrame({"close": closes})
+                except Exception:
+                    pass
+
+            if pair_frames:
+                strengths = CurrencyStrengthCalculator(lookback_bars=24).calculate(pair_frames)
+                for ccy, score in strengths.items():
+                    cur.execute(
+                        "UPDATE currency_exposures SET strength_score=%s, updated_at=%s WHERE currency=%s",
+                        (float(score), now_str, ccy),
+                    )
+            conn.commit()
+
+        if not session_status.market_open or session_status.is_rollover:
+            logger.info("forex_cycle_skipped_session", session=session_status.primary_session.value, reason=session_status.reason)
+            return {"executed": False, "reason": session_status.reason, "session": session_status.primary_session.value}
         cur.execute("SELECT setting_value FROM bot_settings WHERE setting_key='forex_trading_enabled' LIMIT 1")
         row = cur.fetchone()
         if row and str(row[0]).lower() != "true":
@@ -751,7 +797,7 @@ async def main() -> None:
     async with httpx.AsyncClient(timeout=15.0) as http:
         while not stop_event.is_set():
             await run_autonomous_cycle(http)
-            await run_forex_cycle()
+            await run_forex_cycle(http)
             await run_nexus_alpha_cycle()
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=60.0)
