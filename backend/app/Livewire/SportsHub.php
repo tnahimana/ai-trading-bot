@@ -102,7 +102,14 @@ class SportsHub extends Component
         $timezone = DB::table('bot_settings')->where('setting_key', 'sports_prediction_timezone')->value('setting_value') ?? 'Africa/Kigali';
 
         $fixtures = Schema::hasTable('sports_fixtures') ? DB::table('sports_fixtures')->orderBy('kickoff_utc')->limit(25)->get() : collect();
-        $predictions = Schema::hasTable('sports_predictions') ? DB::table('sports_predictions')->orderByDesc('id')->limit(25)->get() : collect();
+        $predictions = Schema::hasTable('sports_predictions')
+            ? DB::table('sports_predictions')
+                ->leftJoin('sports_fixtures', 'sports_predictions.fixture_uid', '=', 'sports_fixtures.fixture_uid')
+                ->select('sports_predictions.*', 'sports_fixtures.home_team', 'sports_fixtures.away_team', 'sports_fixtures.kickoff_utc')
+                ->orderByDesc('sports_predictions.id')
+                ->limit(25)
+                ->get()
+            : collect();
         $competitions = Schema::hasTable('sports_competitions') ? DB::table('sports_competitions')->orderBy('id')->get() : collect();
         $providers = Schema::hasTable('sports_data_providers') ? DB::table('sports_data_providers')->orderBy('id')->get() : collect();
         $models = Schema::hasTable('sports_ai_models') ? DB::table('sports_ai_models')->orderBy('id')->get() : collect();

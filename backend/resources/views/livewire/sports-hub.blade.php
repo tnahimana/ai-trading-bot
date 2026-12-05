@@ -172,7 +172,12 @@
                             <tbody class="divide-y divide-slate-200/60 dark:divide-[#1a2747]/60">
                                 @foreach($predictions as $p)
                                     <tr>
-                                        <td class="py-2 pr-3 font-mono">{{ $p->fixture_uid }}</td>
+                                        <td class="py-2 pr-3 font-medium">
+                                            <a href="{{ route('dashboard.sports.match', ['fixtureUid' => $p->fixture_uid]) }}" wire:navigate class="text-blue-400 hover:underline">
+                                                {{ $p->home_team ? "{$p->home_team} vs {$p->away_team}" : $p->fixture_uid }}
+                                            </a>
+                                            <div class="text-[10px] text-slate-400">{{ $p->competition_code }} · {{ $p->kickoff_utc ?? '' }}</div>
+                                        </td>
                                         <td class="py-2 pr-3">{{ $p->market_code }}: {{ $p->predicted_outcome }}</td>
                                         <td class="py-2 pr-3 font-mono">{{ number_format((float) $p->model_probability * 100, 1) }}%</td>
                                         <td class="py-2 pr-3 font-mono">{{ number_format((float) $p->fair_odds, 2) }} / {{ $p->bookmaker_odds ?? '—' }}</td>

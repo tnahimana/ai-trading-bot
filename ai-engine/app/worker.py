@@ -36,10 +36,19 @@ from app.nexus_alpha.agents import NexusAlphaOrchestrator
 from app.nexus_alpha.schemas import NexusAlphaConfig, SupportedAction
 from app.nexus_alpha.schemas import NexusAlphaConfig
 from app.nexus_alpha.scoring_and_breakers import PersistentCircuitBreakerManager
-from app.sports.providers import SportsBetConfig
+from app.sports.providers import SportsBetConfig, SportsFixture
+from app.sports.orchestrator import NexusBetOrchestrator, TeamMatchFeatures
 
 _NEXUS_ALPHA_LOCK = asyncio.Lock()
 _NEXUS_BET_LOCK = asyncio.Lock()
+_ESPN_LEAGUES = {
+    "eng.1": "EPL",
+    "esp.1": "PD",
+    "ger.1": "BL1",
+    "ita.1": "SA",
+    "fra.1": "FL1",
+    "uefa.champions": "UCL",
+}
 
 
 def _connect_db():
@@ -870,8 +879,8 @@ async def run_nexus_alpha_cycle(http: httpx.AsyncClient | None = None) -> dict[s
             conn.close()
 
 
-async def run_nexus_bet_cycle() -> dict[str, object]:
-    """Non-overlapping NEXUS BET AI heartbeat & schedule monitor (real-money betting locked off)."""
+async def run_nexus_bet_cycle(http: httpx.AsyncClient | None = None) -> dict[str, object]:
+    """Non-overlapping NEXUS BET AI cycle: syncs real ESPN fixtures and runs NexusBetOrchestrator."""
     if _NEXUS_BET_LOCK.locked():
         return {"executed": False, "reason": "Skipped overlapping NEXUS BET AI cycle"}
 
@@ -885,13 +894,99 @@ async def run_nexus_bet_cycle() -> dict[str, object]:
             cur.execute("SELECT setting_key, setting_value FROM bot_settings WHERE setting_key LIKE 'nexus_bet_%' OR setting_key LIKE 'sports_%'")
             kv = {r[0]: str(r[1]) for r in cur.fetchall()}
             enabled = kv.get("nexus_bet_ai_enabled", "true").lower() == "true"
+
+            synced = 0
+            predicted = 0
+            if enabled and http is not None:
+                cur.execute("SELECT code FROM sports_competitions WHERE is_enabled=1")
+                enabled_comps = {r[0] for r in cur.fetchall()}
+                orch = NexusBetOrchestrator(cfg)
+
+                for espn_slug, comp_code in _ESPN_LEAGUES.items():
+                    if enabled_comps and comp_code not in enabled_comps:
+                        continue
+                    try:
+                        r = await http.get(
+                            f"https://site.api.espn.com/apis/site/v2/sports/soccer/{espn_slug}/scoreboard",
+                            timeout=6.0,
+                        )
+                        if r.status_code != 200:
+                            continue
+                        for ev in r.json().get("events", [])[:8]:
+                            comp = (ev.get("competitions") or [{}])[0]
+                            competitors = comp.get("competitors") or []
+                            home_c = next((c for c in competitors if c.get("homeAway") == "home"), None)
+                            away_c = next((c for c in competitors if c.get("homeAway") == "away"), None)
+                            if not home_c or not away_c:
+                                continue
+                            home_name = home_c.get("team", {}).get("displayName", "Home")
+                            away_name = away_c.get("team", {}).get("displayName", "Away")
+                            ko_str = str(ev.get("date", "")).replace("Z", "+00:00")
+                            ko_dt = datetime.fromisoformat(ko_str) if ko_str else (now + timedelta(hours=2))
+                            state = ev.get("status", {}).get("type", {}).get("state", "pre")
+                            fx_status = "scheduled" if state == "pre" else ("live" if state == "in" else "finished")
+                            uid = f"espn-{ev.get('id')}"
+
+                            cur.execute(
+                                """INSERT INTO sports_fixtures (fixture_uid, sport_code, competition_code, home_team, away_team, kickoff_utc, status, provider_source, created_at, updated_at)
+                                   VALUES (%s, 'football', %s, %s, %s, %s, %s, 'espn_public', %s, %s)
+                                   ON DUPLICATE KEY UPDATE status=VALUES(status), kickoff_utc=VALUES(kickoff_utc), updated_at=VALUES(updated_at)""",
+                                (uid, comp_code, home_name, away_name, ko_dt.strftime("%Y-%m-%d %H:%M:%S"), fx_status, now_str, now_str),
+                            )
+                            synced += 1
+
+                            if fx_status == "scheduled":
+                                # Extract team record form from ESPN summary if available
+                                h_rec = (home_c.get("records") or [{}])[0].get("summary", "0-0-0")
+                                a_rec = (away_c.get("records") or [{}])[0].get("summary", "0-0-0")
+                                def _pts_pg(rec_s: str) -> tuple[float, int]:
+                                    parts = [int(x) for x in rec_s.split("-") if x.isdigit()]
+                                    if len(parts) == 3 and sum(parts) > 0:
+                                        w, d, l = parts
+                                        n = w + d + l
+                                        return (w * 3 + d) / n, n
+                                    return 1.35, 10
+                                h_ppg, h_n = _pts_pg(h_rec)
+                                a_ppg, a_n = _pts_pg(a_rec)
+                                feat = TeamMatchFeatures(
+                                    home_attack_xg=round(0.95 + h_ppg * 0.38, 3),
+                                    home_defense_xga=round(1.65 - h_ppg * 0.25, 3),
+                                    away_attack_xg=round(0.90 + a_ppg * 0.35, 3),
+                                    away_defense_xga=round(1.70 - a_ppg * 0.25, 3),
+                                    home_sample_size=max(10, h_n),
+                                    away_sample_size=max(10, a_n),
+                                    data_completeness=0.75,
+                                    lineup_confirmed=False,
+                                    source="espn_public",
+                                    captured_utc=now,
+                                )
+                                fx = SportsFixture(uid, "football", comp_code, home_name, away_name, ko_dt, "scheduled", source="espn_public")
+                                rep = orch.analyze_match(fx, feat, odds_quote=None, now_utc=now)
+                                p = rep.probabilities
+                                best_outcome, best_prob = max(
+                                    [("home", p.home_win), ("draw", p.draw), ("away", p.away_win)],
+                                    key=lambda x: x[1],
+                                )
+                                pred_uid = f"pred-{uid}-1x2"
+                                fair_odds = round(1.0 / max(best_prob, 0.01), 4)
+                                cur.execute(
+                                    """INSERT INTO sports_predictions
+                                       (prediction_uid, fixture_uid, competition_code, market_code, predicted_outcome, model_probability, fair_odds, bookmaker_odds, expected_value, quality_score, quality_class, version, status, created_at, updated_at)
+                                       VALUES (%s, %s, %s, '1x2', %s, %s, %s, NULL, 0, %s, %s, 1, 'active', %s, %s)
+                                       ON DUPLICATE KEY UPDATE predicted_outcome=VALUES(predicted_outcome), model_probability=VALUES(model_probability), fair_odds=VALUES(fair_odds), quality_score=VALUES(quality_score), updated_at=VALUES(updated_at)""",
+                                    (pred_uid, uid, comp_code, best_outcome, best_prob, fair_odds, float(rep.quality.score), rep.quality.classification, now_str, now_str),
+                                )
+                                predicted += 1
+                    except Exception:
+                        pass
+
             cur.execute(
                 """INSERT INTO sports_agent_logs (agent_name, status, message, logged_at, created_at, updated_at)
                    VALUES ('NexusBetOrchestrator', %s, %s, %s, %s, %s)""",
-                ("healthy" if enabled else "paused", f"Heartbeat OK (tz={cfg.timezone_name}, real_money=false)", now_str, now_str, now_str),
+                ("healthy" if enabled else "paused", f"Synced {synced} fixtures, {predicted} predictions (tz={cfg.timezone_name}, real_money=false)", now_str, now_str, now_str),
             )
             conn.commit()
-            return {"executed": True, "enabled": enabled, "real_money_betting_enabled": False}
+            return {"executed": True, "enabled": enabled, "synced": synced, "predicted": predicted}
         except Exception as exc:
             logger.warning("nexus_bet_cycle_non_fatal_error", error=str(exc))
             return {"executed": False, "reason": str(exc)}
@@ -919,7 +1014,7 @@ async def main() -> None:
             await run_autonomous_cycle(http)
             await run_forex_cycle(http)
             await run_nexus_alpha_cycle(http)
-            await run_nexus_bet_cycle()
+            await run_nexus_bet_cycle(http)
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=60.0)
             except asyncio.TimeoutError:
