@@ -18,6 +18,7 @@ from app.forex.sessions_and_calendar import ForexSessionEngine
 from app.forex.strategies import build_default_forex_strategies
 from app.nexus_alpha.schemas import NexusAlphaConfig
 from app.nexus_alpha.scoring_and_breakers import AlphaRegime
+from app.sports.providers import SUPPORTED_FOOTBALL_COMPETITIONS, SportsBetConfig
 from app.regimes.classifier import MarketRegime
 from app.risk.engine import PortfolioState, RiskEngine
 from app.strategies.base import SignalType, StrategyDecision
@@ -371,4 +372,19 @@ async def internal_nexus_alpha_status() -> dict:
             "risk_seconds": cfg.risk_interval_seconds,
             "regime_seconds": cfg.regime_interval_seconds,
         },
+    }
+
+
+@app.get("/internal/v1/sports/status", dependencies=[Depends(verify_internal_auth)])
+async def internal_sports_status() -> dict:
+    REQUEST_COUNT.labels(endpoint="/internal/v1/sports/status").inc()
+    cfg = SportsBetConfig()
+    return {
+        "module": "NEXUS BET AI",
+        "enabled": cfg.enabled,
+        "real_money_betting_enabled": False,
+        "timezone": cfg.timezone_name,
+        "daily_report_time": cfg.daily_report_time,
+        "competitions_count": len(SUPPORTED_FOOTBALL_COMPETITIONS),
+        "supported_markets": ["1x2", "double_chance", "draw_no_bet", "over_under", "btts", "correct_score", "asian_handicap"],
     }

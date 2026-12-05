@@ -32,3 +32,8 @@
 - Added `run_nexus_alpha_cycle()` to `ai-engine/app/worker.py` and `GET /internal/v1/nexus-alpha/status` to `ai-engine/app/main.py`.
 - Added 19-table migration `backend/database/migrations/2026_12_05_000012_create_nexus_alpha_tables.php` and `NexusAlphaCenter` (`/nexus-alpha`).
 - Verified `php artisan test` (`19 passed, 139 assertions`) and `pytest -v` (`53 passed`).
+
+## [2026-12-05] NEXUS BET AI (`feature/nexus-bet-ai-prediction-engine`)
+- Added `ai-engine/app/sports/` (`providers.py`, `models.py`, `odds_and_ev.py`, `orchestrator.py`) with Poisson, Dixon-Coles, Elo, calibrated ML trainer, de-vigged odds & EV engines, 10-agent `NexusBetOrchestrator`, `DailyPredictionService` (`Africa/Kigali`), `SportsPredictionBacktestingEngine`, and `VirtualBettingSimulator` (`SPORTS_REAL_MONEY_BETTING_ENABLED=false`).
+- Added 32-table migration `backend/database/migrations/2026_12_05_000015_create_nexus_bet_ai_tables.php` and `SportsHub` (`/sports`) + `MatchIntelligence` (`/sports/match`) Livewire UI.
+- Verified `php artisan test` (`21 passed, 187 assertions`) and `pytest -v` (`59 passed`).

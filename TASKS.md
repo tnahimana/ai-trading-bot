@@ -69,3 +69,14 @@
 - [x] Create 19-table migration (`2026_12_05_000012_create_nexus_alpha_tables.php`) and `NexusAlphaCenter` Livewire UI (`/nexus-alpha`)
 - [x] Verify full test suites (`19` PHPUnit tests / `139` assertions + `53` Pytest tests passing)
 - [ ] External live/demo broker credentials & macro calendar feed integration (blocked on admin credentials)
+
+## Phase 13: NEXUS BET AI — Sports Prediction & Value Intelligence
+- [x] Create `feature/nexus-bet-ai-prediction-engine` branch
+- [x] Implement `SportsDataProviderInterface`, `FootballDataOrgProvider`, `ApiFootballProvider`, `TheOddsApiProvider`
+- [x] Implement `PoissonMatchModel`, `DixonColesModel`, `FootballEloEngine`, `SportsModelTrainingEngine`
+- [x] Implement `OddsIntelligenceEngine`, `ValueBetDetectionEngine`, `PredictionQualityEngine`, `AccumulatorAnalysisEngine`
+- [x] Implement `NexusBetOrchestrator` (10 agents), `DailyPredictionService` (`Africa/Kigali`), `SportsPredictionBacktestingEngine`, `VirtualBettingSimulator`
+- [x] Add `GET /internal/v1/sports/status` to `main.py` and `run_nexus_bet_cycle()` to `worker.py`
+- [x] Create 32-table migration (`2026_12_05_000015_create_nexus_bet_ai_tables.php`) + `SportsHub` (`/sports`) & `MatchIntelligence` (`/sports/match`) UI
+- [x] Verify full test suites (`21` PHPUnit tests / `187` assertions + `59` Pytest tests passing)
+- [ ] Configure external `SPORTS_DATA_API_KEY` and `SPORTS_ODDS_API_KEY` for live fixture/odds synchronization (blocked on external API keys)

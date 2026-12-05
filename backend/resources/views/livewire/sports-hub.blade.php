@@ -1,0 +1,207 @@
+<div wire:poll.5s class="space-y-6">
+    <div class="flex flex-wrap items-center justify-between gap-4">
+        <div>
+            <h1 class="text-2xl font-bold tracking-tight">NEXUS BET AI — Sports Prediction &amp; Value Intelligence</h1>
+            <p class="text-sm text-slate-400">Calibrated football probabilities, margin-adjusted odds comparison &amp; virtual simulation ({{ $timezone }})</p>
+        </div>
+
+        <div class="flex items-center gap-2">
+            <span class="px-3 py-1 rounded-full text-xs font-semibold uppercase {{ $realMoneyLocked ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-rose-500/15 text-rose-400' }}">
+                {{ $realMoneyLocked ? 'REAL-MONEY BETTING LOCKED OFF' : 'REAL-MONEY UNLOCKED' }}
+            </span>
+            <a href="{{ route('dashboard.sports.match') }}" wire:navigate class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white">
+                Match Intelligence →
+            </a>
+        </div>
+    </div>
+
+    @if($statusMessage)
+        <div class="rounded-xl border border-blue-500/30 bg-blue-500/10 px-4 py-3 text-sm text-blue-300">
+            {{ $statusMessage }}
+        </div>
+    @endif
+
+    <!-- Navigation Sections -->
+    <div class="flex flex-wrap gap-1.5 p-2 rounded-2xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] text-xs">
+        @php
+            $tabs = [
+                'overview' => 'Sports Overview',
+                'predictions' => "Today's Predictions",
+                'matches' => 'Upcoming Matches',
+                'odds' => 'Odds Comparison',
+                'value' => 'Value Analysis',
+                'accumulator' => 'Accumulator Calculator',
+                'agents' => 'AI Agent Activity',
+                'bankroll' => 'Virtual Bankroll',
+                'models' => 'Model Management',
+                'providers' => 'Data Providers',
+                'settings' => 'Settings & Policy',
+            ];
+        @endphp
+        @foreach($tabs as $key => $label)
+            <button wire:click="setTab('{{ $key }}')"
+                    class="px-3 py-1.5 rounded-xl font-medium transition {{ $activeTab === $key ? 'bg-blue-600 text-white' : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#111b33]' }}">
+                {{ $label }}
+            </button>
+        @endforeach
+    </div>
+
+    <!-- Top KPIs -->
+    <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
+            <div class="text-xs text-slate-400">Upcoming / Analyzed Matches</div>
+            <div class="mt-1 text-2xl font-bold font-mono">{{ $fixtures->count() }}</div>
+            <div class="mt-1 text-xs text-slate-500">{{ $competitions->where('is_enabled', true)->count() }} active competitions</div>
+        </div>
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
+            <div class="text-xs text-slate-400">Qualifying Predictions</div>
+            <div class="mt-1 text-2xl font-bold font-mono">{{ $predictions->where('quality_score', '>=', 55)->count() }}</div>
+            <div class="mt-1 text-xs text-slate-500">Zero fabricated tips</div>
+        </div>
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
+            <div class="text-xs text-slate-400">Virtual Bankroll (Fixed Stake)</div>
+            <div class="mt-1 text-2xl font-bold font-mono">${{ number_format((float) ($bankroll->current_balance ?? 1000), 2) }}</div>
+            <div class="mt-1 text-xs text-slate-500">Max DD: {{ number_format((float) ($bankroll->max_drawdown_pct ?? 0), 2) }}%</div>
+        </div>
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
+            <div class="text-xs text-slate-400">Champion Model</div>
+            <div class="mt-1 text-lg font-bold font-mono">{{ $models->firstWhere('status', 'champion')->code ?? 'dixon_coles_v1' }}</div>
+            <div class="mt-1 text-xs text-slate-500">Auto-deploy: OFF</div>
+        </div>
+    </div>
+
+    @if($activeTab === 'accumulator')
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5 space-y-4">
+            <h2 class="text-base font-semibold">Educational Accumulator &amp; Correlation Analyzer</h2>
+            <p class="text-xs text-amber-400">Accumulators have lower joint win probabilities than individual selections and must never be used to chase losses.</p>
+            <div class="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs">
+                <div>
+                    <label class="block text-slate-400 mb-1">Leg 1 Odds</label>
+                    <input type="number" step="0.01" wire:model.live="accLeg1Odds" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-2 font-mono">
+                </div>
+                <div>
+                    <label class="block text-slate-400 mb-1">Leg 1 Prob (0-1)</label>
+                    <input type="number" step="0.01" wire:model.live="accLeg1Prob" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-2 font-mono">
+                </div>
+                <div>
+                    <label class="block text-slate-400 mb-1">Leg 2 Odds</label>
+                    <input type="number" step="0.01" wire:model.live="accLeg2Odds" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-2 font-mono">
+                </div>
+                <div>
+                    <label class="block text-slate-400 mb-1">Leg 2 Prob (0-1)</label>
+                    <input type="number" step="0.01" wire:model.live="accLeg2Prob" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-2 font-mono">
+                </div>
+                <div>
+                    <label class="block text-slate-400 mb-1">Virtual Stake ($)</label>
+                    <input type="number" step="1" wire:model.live="accStake" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-2 font-mono">
+                </div>
+            </div>
+            <label class="inline-flex items-center gap-2 text-xs text-slate-300">
+                <input type="checkbox" wire:model.live="accSameMatch"> Same-match / correlated selections (applies 15% correlation penalty)
+            </label>
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs pt-2">
+                <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Combined Odds: <span class="font-mono font-bold">{{ $combinedOdds }}</span></div>
+                <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Joint Win Prob: <span class="font-mono font-bold">{{ number_format($jointProb * 100, 2) }}%</span></div>
+                <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Theoretical EV: <span class="font-mono font-bold {{ $accEv >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">{{ number_format($accEv * 100, 2) }}%</span></div>
+                <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Virtual Payout: <span class="font-mono font-bold">${{ number_format($potentialPayout, 2) }}</span></div>
+            </div>
+        </div>
+    @elseif($activeTab === 'providers' || $activeTab === 'settings')
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5 space-y-4">
+                <h2 class="text-base font-semibold">Sports Data &amp; Odds Providers</h2>
+                <div class="space-y-2 text-xs">
+                    @foreach($providers as $prov)
+                        <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33] flex items-center justify-between">
+                            <div>
+                                <div class="font-semibold">{{ $prov->name }} ({{ strtoupper($prov->tier) }})</div>
+                                <div class="text-slate-400">Rate limit: {{ $prov->rate_limit_per_min }} req/min</div>
+                            </div>
+                            <span class="px-2 py-0.5 rounded uppercase font-semibold {{ $prov->status === 'ready' || $prov->status === 'configured' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400' }}">{{ $prov->status }}</span>
+                        </div>
+                    @endforeach
+                </div>
+
+                @if(auth()->user()?->hasRole(\App\Enums\UserRole::ADMIN))
+                    <form wire:submit="saveProviderKeys" class="space-y-3 pt-2">
+                        <input type="password" wire:model="sportsDataApiKey" placeholder="football-data.org / API-Football Key" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-2 text-xs font-mono">
+                        <input type="password" wire:model="sportsOddsApiKey" placeholder="The Odds API Key" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-2 text-xs font-mono">
+                        <button type="submit" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">Save Encrypted Provider Keys</button>
+                    </form>
+                @endif
+            </div>
+
+            <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5 space-y-3">
+                <h2 class="text-base font-semibold">Supported Football Competitions &amp; Responsible Policy</h2>
+                <p class="text-xs text-slate-400">No prediction is guaranteed or risk-free. Real-money betting is strictly disabled.</p>
+                <div class="max-h-64 overflow-y-auto space-y-1.5 text-xs">
+                    @foreach($competitions as $comp)
+                        <div class="p-2 rounded-lg bg-slate-100/70 dark:bg-[#111b33] flex items-center justify-between">
+                            <span>{{ $comp->name }} <span class="text-slate-400">({{ $comp->country }})</span></span>
+                            @if(auth()->user()?->hasRole(\App\Enums\UserRole::ADMIN, \App\Enums\UserRole::TRADER))
+                                <button wire:click="toggleCompetition('{{ $comp->code }}')" class="px-2 py-0.5 rounded font-semibold {{ $comp->is_enabled ? 'bg-emerald-500/15 text-emerald-400' : 'bg-slate-500/15 text-slate-400' }}">
+                                    {{ $comp->is_enabled ? 'Enabled' : 'Disabled' }}
+                                </button>
+                            @endif
+                        </div>
+                    @endforeach
+                </div>
+            </div>
+        </div>
+    @else
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div class="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5">
+                <h2 class="text-base font-semibold mb-3">Published Analytical Predictions ({{ $predictions->count() }})</h2>
+                @if($predictions->isEmpty())
+                    <div class="py-8 text-center text-sm text-slate-400">
+                        No qualifying predictions published yet. Connect an authorized sports data/odds API key in Data Providers to begin synchronizing live fixtures.
+                    </div>
+                @else
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-xs">
+                            <thead>
+                                <tr class="text-left uppercase text-slate-400 border-b border-slate-200 dark:border-[#1a2747]">
+                                    <th class="py-2 pr-3">Fixture</th>
+                                    <th class="py-2 pr-3">Market</th>
+                                    <th class="py-2 pr-3">Prob</th>
+                                    <th class="py-2 pr-3">Fair / Book</th>
+                                    <th class="py-2 pr-3">EV</th>
+                                    <th class="py-2">Quality</th>
+                                </tr>
+                            </thead>
+                            <tbody class="divide-y divide-slate-200/60 dark:divide-[#1a2747]/60">
+                                @foreach($predictions as $p)
+                                    <tr>
+                                        <td class="py-2 pr-3 font-mono">{{ $p->fixture_uid }}</td>
+                                        <td class="py-2 pr-3">{{ $p->market_code }}: {{ $p->predicted_outcome }}</td>
+                                        <td class="py-2 pr-3 font-mono">{{ number_format((float) $p->model_probability * 100, 1) }}%</td>
+                                        <td class="py-2 pr-3 font-mono">{{ number_format((float) $p->fair_odds, 2) }} / {{ $p->bookmaker_odds ?? '—' }}</td>
+                                        <td class="py-2 pr-3 font-mono {{ (float) $p->expected_value > 0 ? 'text-emerald-400' : 'text-slate-400' }}">{{ number_format((float) $p->expected_value * 100, 1) }}%</td>
+                                        <td class="py-2 font-mono">{{ number_format((float) $p->quality_score, 0) }}/100</td>
+                                    </tr>
+                                @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
+            </div>
+
+            <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5">
+                <h2 class="text-base font-semibold mb-3">AI Agent Activity</h2>
+                <div class="space-y-2 text-xs">
+                    @forelse($agentLogs as $log)
+                        <div class="p-2.5 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">
+                            <div class="flex justify-between font-semibold">
+                                <span>{{ $log->agent_name }}</span>
+                                <span class="text-emerald-400 uppercase">{{ $log->status }}</span>
+                            </div>
+                            <div class="text-slate-400 mt-0.5">{{ $log->message }}</div>
+                        </div>
+                    @empty
+                        <div class="text-slate-400 py-4">Awaiting first worker cycle heartbeat.</div>
+                    @endforelse
+                </div>
+            </div>
+        </div>
+    @endif
+</div>

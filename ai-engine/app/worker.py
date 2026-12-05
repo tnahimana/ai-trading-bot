@@ -36,8 +36,10 @@ from app.nexus_alpha.agents import NexusAlphaOrchestrator
 from app.nexus_alpha.schemas import NexusAlphaConfig, SupportedAction
 from app.nexus_alpha.schemas import NexusAlphaConfig
 from app.nexus_alpha.scoring_and_breakers import PersistentCircuitBreakerManager
+from app.sports.providers import SportsBetConfig
 
 _NEXUS_ALPHA_LOCK = asyncio.Lock()
+_NEXUS_BET_LOCK = asyncio.Lock()
 
 
 def _connect_db():
@@ -868,6 +870,36 @@ async def run_nexus_alpha_cycle(http: httpx.AsyncClient | None = None) -> dict[s
             conn.close()
 
 
+async def run_nexus_bet_cycle() -> dict[str, object]:
+    """Non-overlapping NEXUS BET AI heartbeat & schedule monitor (real-money betting locked off)."""
+    if _NEXUS_BET_LOCK.locked():
+        return {"executed": False, "reason": "Skipped overlapping NEXUS BET AI cycle"}
+
+    async with _NEXUS_BET_LOCK:
+        now = datetime.now(timezone.utc)
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+        cfg = SportsBetConfig()
+        conn = _connect_db()
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT setting_key, setting_value FROM bot_settings WHERE setting_key LIKE 'nexus_bet_%' OR setting_key LIKE 'sports_%'")
+            kv = {r[0]: str(r[1]) for r in cur.fetchall()}
+            enabled = kv.get("nexus_bet_ai_enabled", "true").lower() == "true"
+            cur.execute(
+                """INSERT INTO sports_agent_logs (agent_name, status, message, logged_at, created_at, updated_at)
+                   VALUES ('NexusBetOrchestrator', %s, %s, %s, %s, %s)""",
+                ("healthy" if enabled else "paused", f"Heartbeat OK (tz={cfg.timezone_name}, real_money=false)", now_str, now_str, now_str),
+            )
+            conn.commit()
+            return {"executed": True, "enabled": enabled, "real_money_betting_enabled": False}
+        except Exception as exc:
+            logger.warning("nexus_bet_cycle_non_fatal_error", error=str(exc))
+            return {"executed": False, "reason": str(exc)}
+        finally:
+            cur.close()
+            conn.close()
+
+
 async def main() -> None:
     configure_logging()
     stop_event = asyncio.Event()
@@ -887,6 +919,7 @@ async def main() -> None:
             await run_autonomous_cycle(http)
             await run_forex_cycle(http)
             await run_nexus_alpha_cycle(http)
+            await run_nexus_bet_cycle()
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=60.0)
             except asyncio.TimeoutError:
