@@ -47,7 +47,7 @@
         </div>
     @endif
 
-    <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-4">
+    <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
         <div class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3">Autonomous Pipeline Timeline</div>
         <div class="grid grid-cols-2 sm:grid-cols-7 gap-2 text-center text-xs">
             @foreach(['Scanning', 'Analyzing', 'Evaluating', 'Risk checking', 'Executing', 'Monitoring', 'Learning'] as $stage)
@@ -59,7 +59,7 @@
     </div>
 
     <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-4">
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
             <div class="text-xs text-slate-400">Agent Status</div>
             <div class="mt-1 text-xl font-bold {{ $enabled ? 'text-emerald-400' : 'text-amber-400' }}">
                 {{ $enabled ? 'ACTIVE' : 'PAUSED' }}
@@ -68,17 +68,17 @@
                 Heartbeat: {{ $health?->last_heartbeat_at ? \Carbon\Carbon::parse($health->last_heartbeat_at)->diffForHumans() : 'Pending worker' }}
             </div>
         </div>
-        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-4">
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
             <div class="text-xs text-slate-400">Specialized Agents</div>
             <div class="mt-1 text-xl font-bold font-mono">{{ $agents->count() }}</div>
             <div class="mt-1 text-xs text-slate-500">Structured non-majority consensus</div>
         </div>
-        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-4">
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
             <div class="text-xs text-slate-400">Opportunities / Rejected</div>
             <div class="mt-1 text-xl font-bold font-mono">{{ $opportunitiesCount }} / {{ $rejectedCount }}</div>
             <div class="mt-1 text-xs text-slate-500">Tracked for shadow review</div>
         </div>
-        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-4">
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
             <div class="text-xs text-slate-400">AI Operating Cost Today</div>
             <div class="mt-1 text-xl font-bold font-mono">${{ number_format($costToday, 4) }}</div>
             <div class="mt-1 text-xs text-slate-500">Quant-first + cached LLM</div>
@@ -86,7 +86,7 @@
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div class="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-5">
+        <div class="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5">
             <h2 class="text-base font-semibold mb-4">Real-Time AI Decision Feed</h2>
             <div class="overflow-x-auto">
                 <table class="w-full text-sm">
@@ -126,7 +126,7 @@
             </div>
         </div>
 
-        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-5">
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5">
             <h2 class="text-base font-semibold mb-3">Registered Agent Modules</h2>
             <div class="space-y-2 text-xs">
                 @foreach($agents as $ag)

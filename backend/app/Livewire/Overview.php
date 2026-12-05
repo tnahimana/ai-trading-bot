@@ -5,6 +5,7 @@ namespace App\Livewire;
 use App\Enums\UserRole;
 use App\Services\PositionTerminationService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Livewire\Attributes\Layout;
 use Livewire\Attributes\Title;
 use Livewire\Component;
@@ -80,6 +81,14 @@ class Overview extends Component
 
         $riskSettings = DB::table('risk_settings')->where('is_active', true)->first();
 
+        $forexAccount = Schema::hasTable('paper_trading_accounts')
+            ? DB::table('paper_trading_accounts')->where('market_code', 'forex')->first()
+            : null;
+        $forexInstruments = Schema::hasTable('trading_instruments')
+            ? DB::table('trading_instruments')->where('market_code', 'forex')->where('is_active', true)->orderBy('symbol')->limit(5)->get()
+            : collect();
+        $forexEnabled = (DB::table('bot_settings')->where('setting_key', 'forex_trading_enabled')->value('setting_value') ?? 'true') === 'true';
+
         return view('livewire.overview', [
             'tradingMode' => $tradingMode,
             'totalEquity' => $totalEquity,
@@ -94,6 +103,9 @@ class Overview extends Component
             'latestRegime' => $latestRegime,
             'championModel' => $championModel,
             'emergencyStop' => (bool) ($riskSettings->emergency_stop_active ?? false),
+            'forexAccount' => $forexAccount,
+            'forexInstruments' => $forexInstruments,
+            'forexEnabled' => $forexEnabled,
         ]);
     }
 }

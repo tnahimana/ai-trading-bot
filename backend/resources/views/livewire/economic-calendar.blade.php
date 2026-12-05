@@ -6,14 +6,14 @@
         </div>
 
         <div class="flex items-center gap-3">
-            <select wire:model.live="currencyFilter" class="rounded-xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] px-3 py-2 text-xs">
+            <select wire:model.live="currencyFilter" class="rounded-xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] px-3 py-2 text-xs">
                 <option value="all">All Currencies</option>
                 @foreach(['USD','EUR','GBP','JPY','CHF','AUD','CAD','NZD'] as $ccy)
                     <option value="{{ $ccy }}">{{ $ccy }}</option>
                 @endforeach
             </select>
 
-            <select wire:model.live="impactFilter" class="rounded-xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] px-3 py-2 text-xs">
+            <select wire:model.live="impactFilter" class="rounded-xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] px-3 py-2 text-xs">
                 <option value="all">All Impacts</option>
                 <option value="high">High Impact</option>
                 <option value="medium">Medium Impact</option>
@@ -22,7 +22,7 @@
         </div>
     </div>
 
-    <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-5 overflow-x-auto">
+    <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5 overflow-x-auto">
         <table class="w-full text-sm">
             <thead>
                 <tr class="text-left text-xs uppercase text-slate-400 border-b border-slate-200 dark:border-[#1a2747]">

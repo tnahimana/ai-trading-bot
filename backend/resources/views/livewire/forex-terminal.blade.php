@@ -30,17 +30,17 @@
     @endif
 
     <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-4">
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
             <div class="text-xs text-slate-400">Forex Paper Equity</div>
             <div class="mt-1 text-2xl font-bold font-mono">${{ number_format((float) ($account->equity_usd ?? 1000), 2) }}</div>
             <div class="mt-1 text-xs text-slate-500">Initial: ${{ number_format((float) ($account->initial_balance_usd ?? 1000), 2) }}</div>
         </div>
-        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-4">
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
             <div class="text-xs text-slate-400">Available Margin</div>
             <div class="mt-1 text-2xl font-bold font-mono">${{ number_format((float) ($account->available_balance_usd ?? 1000), 2) }}</div>
             <div class="mt-1 text-xs text-slate-500">Max Leverage: 1.0x</div>
         </div>
-        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-4">
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
             <div class="text-xs text-slate-400">Realized Forex PnL</div>
             @php $pnl = (float) ($account->realized_pnl_usd ?? 0); @endphp
             <div class="mt-1 text-2xl font-bold font-mono {{ $pnl >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">
@@ -48,7 +48,7 @@
             </div>
             <div class="mt-1 text-xs text-slate-500">Max Drawdown: {{ number_format((float) ($account->max_drawdown_pct ?? 0), 2) }}%</div>
         </div>
-        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-4">
+        <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
             <div class="text-xs text-slate-400">Selected Pair</div>
             <div class="mt-1 text-2xl font-bold font-mono">{{ $selectedInstrument->symbol ?? 'EUR/USD' }}</div>
             <div class="mt-1 text-xs text-slate-500">
@@ -58,7 +58,7 @@
     </div>
 
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div class="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-5">
+        <div class="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5">
             <div class="flex items-center justify-between mb-4">
                 <h2 class="text-base font-semibold">Major Forex Pairs (Bid / Ask / Spread)</h2>
                 <span class="text-xs text-slate-400">Auto-refreshes every 5s</span>
@@ -104,7 +104,7 @@
         </div>
 
         <div class="space-y-6">
-            <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-5">
+            <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5">
                 <h2 class="text-base font-semibold mb-3">Currency Strength Meter</h2>
                 <div class="space-y-2.5">
                     @foreach($strengths as $row)
@@ -122,7 +122,7 @@
                 </div>
             </div>
 
-            <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0d152a] p-5">
+            <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5">
                 <div class="flex items-center justify-between mb-3">
                     <h2 class="text-base font-semibold">Upcoming Economic Events</h2>
                     <a href="{{ route('dashboard.economic-calendar') }}" wire:navigate class="text-xs text-blue-400 hover:underline">Full Calendar</a>

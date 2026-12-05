@@ -151,6 +151,55 @@
         </div>
     </div>
 
+    <!-- Forex Trading Overview -->
+    <div class="p-5 rounded-2xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div class="flex items-center gap-3">
+                <h2 class="text-sm font-semibold">Forex Trading Overview</h2>
+                <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold {{ $forexEnabled ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-amber-500/15 text-amber-400 border border-amber-500/30' }}">
+                    {{ $forexEnabled ? 'FOREX PAPER ACTIVE' : 'FOREX PAUSED' }}
+                </span>
+            </div>
+            <a href="{{ route('dashboard.forex') }}" wire:navigate class="text-xs text-blue-400 hover:text-blue-300">Open Forex Terminal →</a>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 mb-4">
+            <div class="p-3.5 rounded-xl bg-slate-100/70 dark:bg-[#111b33] border border-slate-200 dark:border-[#1a2747]">
+                <div class="text-[11px] text-slate-400 uppercase">Forex Equity</div>
+                <div class="mt-1 text-lg font-bold font-mono tabular-nums">${{ number_format((float) ($forexAccount->equity_usd ?? 1000), 2) }}</div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-100/70 dark:bg-[#111b33] border border-slate-200 dark:border-[#1a2747]">
+                <div class="text-[11px] text-slate-400 uppercase">Available Margin</div>
+                <div class="mt-1 text-lg font-bold font-mono tabular-nums">${{ number_format((float) ($forexAccount->available_balance_usd ?? 1000), 2) }}</div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-100/70 dark:bg-[#111b33] border border-slate-200 dark:border-[#1a2747]">
+                <div class="text-[11px] text-slate-400 uppercase">Forex Realized PnL</div>
+                @php $fxPnl = (float) ($forexAccount->realized_pnl_usd ?? 0); @endphp
+                <div class="mt-1 text-lg font-bold font-mono tabular-nums {{ $fxPnl >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">
+                    {{ $fxPnl >= 0 ? '+' : '' }}${{ number_format($fxPnl, 2) }}
+                </div>
+            </div>
+            <div class="p-3.5 rounded-xl bg-slate-100/70 dark:bg-[#111b33] border border-slate-200 dark:border-[#1a2747]">
+                <div class="text-[11px] text-slate-400 uppercase">Max Drawdown / Lev</div>
+                <div class="mt-1 text-lg font-bold font-mono tabular-nums">{{ number_format((float) ($forexAccount->max_drawdown_pct ?? 0), 2) }}% <span class="text-xs text-slate-400 font-normal">/ 1.0x</span></div>
+            </div>
+        </div>
+
+        @if ($forexInstruments->isNotEmpty())
+            <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
+                @foreach ($forexInstruments as $fx)
+                    <div class="p-2.5 rounded-xl bg-slate-100/70 dark:bg-[#111b33] border border-slate-200 dark:border-[#1a2747]">
+                        <div class="font-mono font-semibold text-slate-900 dark:text-slate-100">{{ $fx->symbol }}</div>
+                        <div class="mt-0.5 font-mono text-slate-500 dark:text-slate-300">
+                            {{ number_format((float) ($fx->last_bid ?? 0), $fx->quote_currency === 'JPY' ? 3 : 5) }} / {{ number_format((float) ($fx->last_ask ?? 0), $fx->quote_currency === 'JPY' ? 3 : 5) }}
+                        </div>
+                        <div class="text-[10px] text-slate-400">Spread: {{ number_format((float) ($fx->spread_pips ?? 0), 2) }} pips</div>
+                    </div>
+                @endforeach
+            </div>
+        @endif
+    </div>
+
     <!-- Recent Closed Trades -->
     <div class="p-5 rounded-2xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
         <h2 class="text-sm font-semibold mb-3">Recent Closed Trades ({{ strtoupper($tradingMode) }})</h2>
