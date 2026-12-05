@@ -289,3 +289,30 @@ class DerivDemoAdapter(ForexDemoAdapter):
                 message="Blocked: live trading disabled (demo=False).",
             )
         return super().submit_order(order)
+
+
+class ExnessMT5Adapter(MetaTrader5Adapter):
+    """Exness MT5 Demo adapter routed via remote Windows MT5 worker or MetaApi bridge."""
+
+    def __init__(
+        self,
+        worker_url: str = "",
+        demo: bool = True,
+        specs: dict[str, InstrumentSpec] | None = None,
+    ) -> None:
+        super().__init__(worker_url=worker_url, specs=specs)
+        self.name = "exness_mt5_demo" if demo else "exness_mt5_live_blocked"
+        self.demo = demo
+
+    def submit_order(self, order: BrokerOrderRequest) -> BrokerOrderResult:
+        if not self.demo and not settings.is_live_allowed:
+            return BrokerOrderResult(
+                client_order_id=order.client_order_id,
+                broker_order_id="",
+                status="rejected",
+                filled_qty=Decimal("0"),
+                avg_fill_price=Decimal("0"),
+                commission=Decimal("0"),
+                message="Blocked: live trading disabled (demo=False).",
+            )
+        return super().submit_order(order)

@@ -9,6 +9,7 @@ import pytest
 from app.brokers.adapters import (
     BrokerOrderRequest,
     DerivDemoAdapter,
+    ExnessMT5Adapter,
     InstrumentSpec,
     MarketTick,
     MarketType,
@@ -271,6 +272,13 @@ def test_correlated_usd_exposure_and_global_2fx_2crypto_limits():
     )
     assert deriv_live.status == "rejected"
     assert "live trading disabled" in deriv_live.message.lower()
+
+    exness = ExnessMT5Adapter(demo=False)
+    exness_live = exness.submit_order(
+        BrokerOrderRequest(client_order_id="exness-1", symbol="EUR/USD", side="BUY", order_type="market", quantity=Decimal("100"))
+    )
+    assert exness_live.status == "rejected"
+    assert "live trading disabled" in exness_live.message.lower()
 
     spot_spec = InstrumentSpec("BTC/USDT", MarketType.CRYPTO, "BTC", "USDT", Decimal("0.01"), Decimal("0.01"), Decimal("1"), Decimal("0.001"), Decimal("0.001"), 2, 3, Decimal("10"), Decimal("0"), supports_short=False)
     spot_adapter = PaperTradingAdapter(market=MarketType.CRYPTO, specs={"BTC/USDT": spot_spec})
