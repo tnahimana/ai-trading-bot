@@ -89,7 +89,7 @@ class SportsHub extends Component
             $jointProb *= $leg['raw_prob'];
         }
         if (count($picked) >= 3) {
-            $jointProb *= 0.95; // conservative multi-leg variance adjustment
+            $jointProb *= 0.95;
         }
 
         $this->accLeg1Odds = $picked[0]['odds'];
@@ -106,6 +106,85 @@ class SportsHub extends Component
             'virtual_payout' => round($this->accStake * $combinedOdds, 2),
         ];
         $this->statusMessage = "Generated {$legsNeeded}-leg educational combo from independent qualifying matches.";
+    }
+
+    public function placeVirtualBet(string $predictionUid): void
+    {
+        $user = auth()->user();
+        if (! $user || ! $user->hasRole(UserRole::ADMIN, UserRole::TRADER)) {
+            abort(403, 'Unauthorized to place virtual bets.');
+        }
+        if (! Schema::hasTable('sports_virtual_bankrolls') || ! Schema::hasTable('sports_predictions')) {
+            return;
+        }
+
+        $pred = DB::table('sports_predictions')->where('prediction_uid', $predictionUid)->first();
+        $bankroll = DB::table('sports_virtual_bankrolls')->first();
+        if (! $pred || ! $bankroll) {
+            return;
+        }
+
+        $stake = (float) $bankroll->fixed_stake;
+        if ((float) $bankroll->current_balance < $stake) {
+            $this->statusMessage = 'Insufficient virtual bankroll balance.';
+            return;
+        }
+
+        $odds = (float) ($pred->bookmaker_odds ?? $pred->fair_odds);
+        $now = now();
+        DB::table('sports_virtual_bets')->insert([
+            'bankroll_id' => $bankroll->id,
+            'prediction_uid' => $predictionUid,
+            'stake' => $stake,
+            'decimal_odds' => $odds,
+            'status' => 'pending',
+            'net_pnl' => 0,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        DB::table('sports_virtual_bankrolls')->where('id', $bankroll->id)->update([
+            'current_balance' => round((float) $bankroll->current_balance - $stake, 2),
+            'total_staked' => round((float) $bankroll->total_staked + $stake, 2),
+            'updated_at' => $now,
+        ]);
+
+        DB::table('audit_logs')->insert([
+            'user_id' => $user->id,
+            'action' => 'sports_virtual_bet.placed',
+            'target_type' => 'sports_virtual_bets',
+            'ip_address' => request()->ip(),
+            'new_values' => json_encode(['prediction_uid' => $predictionUid, 'stake' => $stake, 'odds' => $odds]),
+            'created_at' => $now,
+        ]);
+
+        $this->statusMessage = "Virtual bet (\${$stake} @ {$odds}) recorded in paper bankroll.";
+    }
+
+    public function setChampionModel(string $modelCode): void
+    {
+        $user = auth()->user();
+        if (! $user || ! $user->hasRole(UserRole::ADMIN)) {
+            abort(403, 'Only administrators can promote sports models.');
+        }
+        if (! Schema::hasTable('sports_ai_models')) {
+            return;
+        }
+
+        $now = now();
+        DB::table('sports_ai_models')->where('status', 'champion')->update(['status' => 'challenger', 'updated_at' => $now]);
+        DB::table('sports_ai_models')->where('code', $modelCode)->update(['status' => 'champion', 'updated_at' => $now]);
+
+        DB::table('audit_logs')->insert([
+            'user_id' => $user->id,
+            'action' => 'sports_model.promoted',
+            'target_type' => 'sports_ai_models',
+            'ip_address' => request()->ip(),
+            'new_values' => json_encode(['champion' => $modelCode]),
+            'created_at' => $now,
+        ]);
+
+        $this->statusMessage = "Model {$modelCode} promoted to champion.";
     }
 
     public function toggleCompetition(string $code): void
@@ -179,7 +258,7 @@ class SportsHub extends Component
         $realMoneyLocked = (DB::table('bot_settings')->where('setting_key', 'sports_real_money_betting_enabled')->value('setting_value') ?? 'false') === 'false';
         $timezone = DB::table('bot_settings')->where('setting_key', 'sports_prediction_timezone')->value('setting_value') ?? 'Africa/Kigali';
 
-        $fixtures = Schema::hasTable('sports_fixtures') ? DB::table('sports_fixtures')->orderBy('kickoff_utc')->limit(25)->get() : collect();
+        $fixtures = Schema::hasTable('sports_fixtures') ? DB::table('sports_fixtures')->orderBy('kickoff_utc')->limit(30)->get() : collect();
         $predictions = Schema::hasTable('sports_predictions')
             ? DB::table('sports_predictions')
                 ->leftJoin('sports_fixtures', 'sports_predictions.fixture_uid', '=', 'sports_fixtures.fixture_uid')
@@ -196,13 +275,15 @@ class SportsHub extends Component
             }
             return \Carbon\Carbon::parse($p->kickoff_utc, 'UTC')->setTimezone('Africa/Kigali')->toDateString() === $kigaliToday;
         })->values();
+
+        $valuePredictions = $predictions->filter(fn ($p) => (float) $p->expected_value > 0)->values();
         $competitions = Schema::hasTable('sports_competitions') ? DB::table('sports_competitions')->orderBy('id')->get() : collect();
         $providers = Schema::hasTable('sports_data_providers') ? DB::table('sports_data_providers')->orderBy('id')->get() : collect();
         $models = Schema::hasTable('sports_ai_models') ? DB::table('sports_ai_models')->orderBy('id')->get() : collect();
-        $agentLogs = Schema::hasTable('sports_agent_logs') ? DB::table('sports_agent_logs')->orderByDesc('id')->limit(15)->get() : collect();
+        $agentLogs = Schema::hasTable('sports_agent_logs') ? DB::table('sports_agent_logs')->orderByDesc('id')->limit(20)->get() : collect();
         $bankroll = Schema::hasTable('sports_virtual_bankrolls') ? DB::table('sports_virtual_bankrolls')->first() : null;
-        $virtualBets = Schema::hasTable('sports_virtual_bets') ? DB::table('sports_virtual_bets')->orderByDesc('id')->limit(15)->get() : collect();
-        $odds = Schema::hasTable('sports_odds') ? DB::table('sports_odds')->orderByDesc('captured_utc')->limit(20)->get() : collect();
+        $virtualBets = Schema::hasTable('sports_virtual_bets') ? DB::table('sports_virtual_bets')->orderByDesc('id')->limit(20)->get() : collect();
+        $odds = Schema::hasTable('sports_odds') ? DB::table('sports_odds')->orderByDesc('captured_utc')->limit(25)->get() : collect();
 
         $combinedOdds = round(max(1.01, $this->accLeg1Odds) * max(1.01, $this->accLeg2Odds), 4);
         $rawJoint = max(0.01, min(0.99, $this->accLeg1Prob)) * max(0.01, min(0.99, $this->accLeg2Prob));
@@ -216,6 +297,7 @@ class SportsHub extends Component
             'fixtures' => $fixtures,
             'predictions' => $predictions,
             'todaysPredictions' => $todaysPredictions,
+            'valuePredictions' => $valuePredictions,
             'kigaliToday' => $kigaliToday,
             'competitions' => $competitions,
             'providers' => $providers,

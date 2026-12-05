@@ -83,5 +83,48 @@ class NexusBetAiTest extends TestCase
         Livewire::test(SportsHub::class)
             ->call('suggestComboPredictions')
             ->assertSet('suggestedCombo.combined_odds', 2.77);
+
+        $component = Livewire::test(SportsHub::class);
+        foreach ([
+            'overview',
+            'predictions',
+            'matches',
+            'odds',
+            'value',
+            'accumulator',
+            'agents',
+            'bankroll',
+            'models',
+            'providers',
+            'settings',
+        ] as $tab) {
+            $component->call('setTab', $tab)
+                ->assertSet('activeTab', $tab)
+                ->assertStatus(200);
+        }
+
+        $component->call('placeVirtualBet', 'p-c1');
+
+        $this->assertDatabaseHas('sports_virtual_bets', [
+            'prediction_uid' => 'p-c1',
+            'stake' => 10.00,
+        ]);
+        $this->assertDatabaseHas('sports_virtual_bankrolls', [
+            'current_balance' => 990.00,
+        ]);
+
+        $admin = \App\Models\User::factory()->create(['role' => \App\Enums\UserRole::ADMIN]);
+        $this->actingAs($admin);
+
+        Livewire::test(SportsHub::class)
+            ->call('setChampionModel', 'elo_rating_v1')
+            ->assertStatus(200);
+
+        $viewer = \App\Models\User::factory()->create(['role' => \App\Enums\UserRole::VIEWER]);
+        $this->actingAs($viewer);
+
+        Livewire::test(SportsHub::class)
+            ->call('setChampionModel', 'elo_rating_v1')
+            ->assertForbidden();
     }
 }
