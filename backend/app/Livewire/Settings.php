@@ -21,6 +21,10 @@ class Settings extends Component
     public string $currentPassword = '';
     public string $newPassword = '';
     public string $newPasswordConfirmation = '';
+    public string $exnessServer = 'Exness-MT5Trial11';
+    public string $exnessLogin = '480783525';
+    public string $metaapiAccountId = '';
+    public string $metaapiToken = '';
     public string $statusMessage = '';
     public bool $statusError = false;
 
@@ -188,6 +192,56 @@ class Settings extends Component
         $this->newPasswordConfirmation = '';
         $this->statusError = false;
         $this->statusMessage = 'Password updated successfully.';
+    }
+
+    public function saveForexBrokerSettings(CredentialVault $vault): void
+    {
+        $user = auth()->user();
+        if (! $user || ! $user->hasRole(UserRole::ADMIN)) {
+            abort(403, 'Only administrators can configure Forex broker credentials.');
+        }
+
+        $this->validate([
+            'exnessServer' => 'required|string|max:80',
+            'exnessLogin' => 'required|string|max:40',
+            'metaapiAccountId' => 'nullable|string|max:120',
+            'metaapiToken' => 'nullable|string|max:512',
+        ]);
+
+        $now = now();
+        $updates = [
+            'forex_broker' => ['exness_mt5_demo', false],
+            'exness_mt5_server' => [$this->exnessServer, false],
+            'exness_mt5_login' => [$this->exnessLogin, false],
+            'metaapi_account_id' => [$this->metaapiAccountId, false],
+        ];
+        if (trim($this->metaapiToken) !== '') {
+            $updates['metaapi_token_encrypted'] = [$vault->encrypt($this->metaapiToken), true];
+        }
+
+        foreach ($updates as $key => [$val, $sensitive]) {
+            DB::table('bot_settings')->updateOrInsert(
+                ['setting_key' => $key],
+                ['setting_value' => $val, 'is_sensitive' => $sensitive, 'updated_at' => $now]
+            );
+        }
+
+        DB::table('audit_logs')->insert([
+            'user_id' => $user->id,
+            'action' => 'forex_broker.updated',
+            'target_type' => 'bot_settings',
+            'ip_address' => request()->ip(),
+            'new_values' => json_encode([
+                'exness_mt5_server' => $this->exnessServer,
+                'exness_mt5_login' => $this->exnessLogin,
+                'metaapi_configured' => $this->metaapiAccountId !== '',
+            ]),
+            'created_at' => $now,
+        ]);
+
+        $this->metaapiToken = '';
+        $this->statusError = false;
+        $this->statusMessage = 'Exness MT5 Demo / MetaApi bridge settings saved (Demo mode only).';
     }
 
     public function render()

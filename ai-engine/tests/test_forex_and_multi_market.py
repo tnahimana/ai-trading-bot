@@ -274,6 +274,12 @@ def test_correlated_usd_exposure_and_global_2fx_2crypto_limits():
     assert "live trading disabled" in deriv_live.message.lower()
 
     exness = ExnessMT5Adapter(demo=False)
+    assert exness.to_exness_symbol("EUR/USD") == "EURUSD"
+    payload = exness.build_metaapi_trade_payload(
+        BrokerOrderRequest(client_order_id="ex-1", symbol="EUR/USD", side="BUY", order_type="market", quantity=Decimal("0.01"), stop_loss=Decimal("1.08"), take_profit=Decimal("1.09"))
+    )
+    assert payload["actionType"] == "ORDER_TYPE_BUY"
+    assert payload["symbol"] == "EURUSD"
     exness_live = exness.submit_order(
         BrokerOrderRequest(client_order_id="exness-1", symbol="EUR/USD", side="BUY", order_type="market", quantity=Decimal("100"))
     )

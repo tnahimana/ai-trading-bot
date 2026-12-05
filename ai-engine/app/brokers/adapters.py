@@ -292,17 +292,42 @@ class DerivDemoAdapter(ForexDemoAdapter):
 
 
 class ExnessMT5Adapter(MetaTrader5Adapter):
-    """Exness MT5 Demo adapter routed via remote Windows MT5 worker or MetaApi bridge."""
+    """Exness MT5 Demo adapter routed via MetaApi Cloud REST or remote Windows MT5 worker."""
 
     def __init__(
         self,
         worker_url: str = "",
         demo: bool = True,
+        metaapi_token: str = "",
+        metaapi_account_id: str = "",
+        metaapi_base_url: str = "https://mt-client-api-v1.agiliumtrade.agiliumtrade.ai",
+        symbol_suffix: str = "",
         specs: dict[str, InstrumentSpec] | None = None,
     ) -> None:
         super().__init__(worker_url=worker_url, specs=specs)
         self.name = "exness_mt5_demo" if demo else "exness_mt5_live_blocked"
         self.demo = demo
+        self.metaapi_token = metaapi_token
+        self.metaapi_account_id = metaapi_account_id
+        self.metaapi_base_url = metaapi_base_url.rstrip("/")
+        self.symbol_suffix = symbol_suffix
+
+    def to_exness_symbol(self, symbol: str) -> str:
+        return f"{symbol.replace('/', '')}{self.symbol_suffix}"
+
+    def build_metaapi_trade_payload(self, order: BrokerOrderRequest) -> dict[str, Any]:
+        side_upper = order.side.upper()
+        payload: dict[str, Any] = {
+            "actionType": "ORDER_TYPE_BUY" if side_upper == "BUY" else "ORDER_TYPE_SELL",
+            "symbol": self.to_exness_symbol(order.symbol),
+            "volume": float(order.quantity),
+            "clientId": order.client_order_id[:32],
+        }
+        if order.stop_loss is not None:
+            payload["stopLoss"] = float(order.stop_loss)
+        if order.take_profit is not None:
+            payload["takeProfit"] = float(order.take_profit)
+        return payload
 
     def submit_order(self, order: BrokerOrderRequest) -> BrokerOrderResult:
         if not self.demo and not settings.is_live_allowed:
@@ -315,4 +340,26 @@ class ExnessMT5Adapter(MetaTrader5Adapter):
                 commission=Decimal("0"),
                 message="Blocked: live trading disabled (demo=False).",
             )
+
+        if self.metaapi_token and self.metaapi_account_id:
+            import httpx
+
+            url = f"{self.metaapi_base_url}/users/current/accounts/{self.metaapi_account_id}/trade"
+            headers = {"auth-token": self.metaapi_token, "Content-Type": "application/json"}
+            payload = self.build_metaapi_trade_payload(order)
+            resp = httpx.post(url, json=payload, headers=headers, timeout=10.0)
+            resp.raise_for_status()
+            data = resp.json()
+            res = BrokerOrderResult(
+                client_order_id=order.client_order_id,
+                broker_order_id=str(data.get("orderId") or data.get("positionId") or ""),
+                status="filled" if str(data.get("stringCode", "")).endswith("DONE") else "submitted",
+                filled_qty=order.quantity,
+                avg_fill_price=Decimal("0"),
+                commission=Decimal("0"),
+                message=f"MetaApi Exness MT5 Demo order routed: {data.get('stringCode', 'ok')}",
+            )
+            self._orders[order.client_order_id] = res
+            return res
+
         return super().submit_order(order)
