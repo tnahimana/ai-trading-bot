@@ -28,10 +28,12 @@ from app.strategies.v2_entries import IntelligentPullbackStrategy, RelativeStren
 from app.initiation.orchestrator import AutoTradeInitiationService
 from app.initiation.scoring import EntryOpportunityScore, RejectionCode
 from app.initiation.timing_and_execution import EntryState, EntryTimingEngine, OrderExecutionEngine
-from app.brokers.adapters import MarketType
+from app.brokers.adapters import InstrumentSpec, MarketType
 from app.forex.multi_market_risk import GlobalRiskManagementEngine, OpenPositionExposure, PortfolioCorrelationEngine
 from app.forex.sessions_and_calendar import EconomicEvent, EconomicIntelligenceEngine, ForexSessionEngine
 from app.forex.strategies import CurrencyStrengthCalculator, build_default_forex_strategies
+from app.nexus_alpha.agents import NexusAlphaOrchestrator
+from app.nexus_alpha.schemas import NexusAlphaConfig, SupportedAction
 from app.nexus_alpha.schemas import NexusAlphaConfig
 from app.nexus_alpha.scoring_and_breakers import PersistentCircuitBreakerManager
 
@@ -739,8 +741,8 @@ async def run_forex_cycle(http: httpx.AsyncClient | None = None) -> dict[str, ob
         conn.close()
 
 
-async def run_nexus_alpha_cycle() -> dict[str, object]:
-    """Non-overlapping NEXUS ALPHA V4.0 heartbeat & observation/execution cycle."""
+async def run_nexus_alpha_cycle(http: httpx.AsyncClient | None = None) -> dict[str, object]:
+    """Non-overlapping NEXUS ALPHA V4.0 heartbeat, live multi-market evaluation, and DB persistence."""
     if _NEXUS_ALPHA_LOCK.locked():
         return {"executed": False, "reason": "Skipped overlapping NEXUS ALPHA cycle"}
 
@@ -755,6 +757,7 @@ async def run_nexus_alpha_cycle() -> dict[str, object]:
             kv = {r[0]: str(r[1]) for r in cur.fetchall()}
             enabled = kv.get("nexus_alpha_enabled", "true").lower() == "true"
             mode = kv.get("nexus_alpha_mode", cfg.mode)
+            scope = kv.get("nexus_alpha_market_scope", "multi")
 
             cur.execute(
                 """INSERT INTO agent_health (agent_code, status, trading_mode, last_heartbeat_at, next_scheduled_at, error_count, details, created_at, updated_at)
@@ -765,13 +768,98 @@ async def run_nexus_alpha_cycle() -> dict[str, object]:
                     mode,
                     now_str,
                     (now + timedelta(seconds=cfg.signal_interval_seconds)).strftime("%Y-%m-%d %H:%M:%S"),
-                    json.dumps({"global_live_trading_enabled": False}),
+                    json.dumps({"global_live_trading_enabled": False, "market_scope": scope}),
                     now_str,
                     now_str,
                 ),
             )
+
+            evaluated = 0
+            if enabled and http is not None:
+                orch = NexusAlphaOrchestrator(cfg)
+                targets: list[tuple[InstrumentSpec, str, float]] = []
+                if scope in ("multi", "crypto"):
+                    targets.extend([
+                        (InstrumentSpec("BTC/USDT", MarketType.CRYPTO, "BTC", "USDT", Decimal("0.01"), Decimal("0.01"), Decimal("1"), Decimal("0.0001"), Decimal("0.0001"), 2, 4, Decimal("10"), Decimal("0"), False), "binance:BTCUSDT", 2.0),
+                        (InstrumentSpec("ETH/USDT", MarketType.CRYPTO, "ETH", "USDT", Decimal("0.01"), Decimal("0.01"), Decimal("1"), Decimal("0.001"), Decimal("0.001"), 2, 3, Decimal("10"), Decimal("0"), False), "binance:ETHUSDT", 2.0),
+                    ])
+                if scope in ("multi", "forex"):
+                    targets.extend([
+                        (InstrumentSpec("EUR/USD", MarketType.FOREX, "EUR", "USD", Decimal("0.0001"), Decimal("0.00001"), Decimal("1"), Decimal("10"), Decimal("1"), 5, 2, Decimal("0.35"), Decimal("0.00015"), True), "yahoo:EURUSD=X", 1.2),
+                        (InstrumentSpec("GBP/USD", MarketType.FOREX, "GBP", "USD", Decimal("0.0001"), Decimal("0.00001"), Decimal("1"), Decimal("10"), Decimal("1"), 5, 2, Decimal("0.35"), Decimal("0.00015"), True), "yahoo:GBPUSD=X", 1.5),
+                    ])
+
+                for spec, feed_ref, spr_bps in targets:
+                    try:
+                        df = None
+                        if feed_ref.startswith("binance:"):
+                            sym_raw = feed_ref.split(":", 1)[1]
+                            r = await http.get(f"https://api.binance.com/api/v3/klines?symbol={sym_raw}&interval=1h&limit=100", timeout=6.0)
+                            if r.status_code == 200:
+                                df = pd.DataFrame([
+                                    {"timestamp": pd.to_datetime(row[0], unit="ms", utc=True), "open": float(row[1]), "high": float(row[2]), "low": float(row[3]), "close": float(row[4]), "volume": float(row[5])}
+                                    for row in r.json()
+                                ])
+                        elif feed_ref.startswith("yahoo:"):
+                            ticker = feed_ref.split(":", 1)[1]
+                            r = await http.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?interval=1h&range=1mo", headers={"User-Agent": "Mozilla/5.0"}, timeout=6.0)
+                            if r.status_code == 200:
+                                res = r.json().get("chart", {}).get("result", [{}])[0]
+                                q = res.get("indicators", {}).get("quote", [{}])[0]
+                                df = pd.DataFrame({
+                                    "timestamp": pd.to_datetime(res.get("timestamp", []), unit="s", utc=True),
+                                    "open": q.get("open", []),
+                                    "high": q.get("high", []),
+                                    "low": q.get("low", []),
+                                    "close": q.get("close", []),
+                                    "volume": [v if v is not None else 1000.0 for v in q.get("volume", [])],
+                                }).dropna(subset=["open", "high", "low", "close"]).tail(100).reset_index(drop=True)
+
+                        if df is None or len(df) < 60:
+                            continue
+
+                        dec = orch.evaluate_instrument(
+                            spec=spec,
+                            df=df,
+                            market_equity_usd=1000.0,
+                            total_equity_usd=2000.0,
+                            open_positions=[],
+                            spread_bps=spr_bps,
+                            now_utc=now,
+                        )
+                        cur.execute(
+                            """INSERT INTO agent_decisions
+                               (decision_id, instrument, market_type, broker, strategy_identifier, trading_direction, market_regime, opportunity_score, calibrated_probability, expected_net_return, estimated_trading_costs, estimated_downside, position_size_proposal, risk_approved, trading_mode, decision_explanation, decision_timestamp, signal_expiration_timestamp, created_at, updated_at)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                            (
+                                dec.decision_id, dec.instrument, dec.market_type.value, dec.broker,
+                                dec.strategy_identifier, dec.trading_direction.value, dec.market_regime,
+                                float(dec.opportunity_score), float(dec.calibrated_probability_of_profit),
+                                float(dec.expected_net_return), float(dec.estimated_trading_costs),
+                                float(dec.estimated_downside), float(dec.position_size_proposal),
+                                1 if dec.risk_approved else 0, mode, dec.decision_explanation,
+                                now_str, dec.signal_expiration_timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                                now_str, now_str,
+                            ),
+                        )
+                        if dec.risk_approved:
+                            cur.execute(
+                                """INSERT INTO agent_opportunities (symbol, market_type, strategy_identifier, opportunity_score, status, discovered_at, created_at, updated_at)
+                                   VALUES (%s, %s, %s, %s, 'approved', %s, %s, %s)""",
+                                (dec.instrument, dec.market_type.value, dec.strategy_identifier, float(dec.opportunity_score), now_str, now_str, now_str),
+                            )
+                        else:
+                            cur.execute(
+                                """INSERT INTO agent_rejected_signals (symbol, market_type, strategy_identifier, rejection_category, reason, rejected_at, created_at, updated_at)
+                                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                                (dec.instrument, dec.market_type.value, dec.strategy_identifier, dec.trading_direction.value, dec.decision_explanation, now_str, now_str, now_str),
+                            )
+                        evaluated += 1
+                    except Exception:
+                        pass
+
             conn.commit()
-            return {"executed": True, "status": "healthy" if enabled else "paused", "mode": mode}
+            return {"executed": True, "status": "healthy" if enabled else "paused", "mode": mode, "evaluated": evaluated}
         except Exception as exc:
             logger.warning("nexus_alpha_cycle_non_fatal_error", error=str(exc))
             return {"executed": False, "reason": str(exc)}
@@ -798,7 +886,7 @@ async def main() -> None:
         while not stop_event.is_set():
             await run_autonomous_cycle(http)
             await run_forex_cycle(http)
-            await run_nexus_alpha_cycle()
+            await run_nexus_alpha_cycle(http)
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=60.0)
             except asyncio.TimeoutError:
