@@ -28,6 +28,10 @@ from app.strategies.v2_entries import IntelligentPullbackStrategy, RelativeStren
 from app.initiation.orchestrator import AutoTradeInitiationService
 from app.initiation.scoring import EntryOpportunityScore, RejectionCode
 from app.initiation.timing_and_execution import EntryState, EntryTimingEngine, OrderExecutionEngine
+from app.brokers.adapters import MarketType
+from app.forex.multi_market_risk import GlobalRiskManagementEngine, OpenPositionExposure, PortfolioCorrelationEngine
+from app.forex.sessions_and_calendar import EconomicEvent, EconomicIntelligenceEngine, ForexSessionEngine
+from app.forex.strategies import CurrencyStrengthCalculator, build_default_forex_strategies
 
 
 def _connect_db():
@@ -608,6 +612,83 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
         conn.close()
 
 
+async def run_forex_cycle() -> dict[str, object]:
+    """Evaluate Forex session, news blackouts, global 2-FX/2-Crypto limits, and paper account state."""
+    now = datetime.now(timezone.utc)
+    session_status = ForexSessionEngine().evaluate(now)
+    if not session_status.market_open or session_status.is_rollover:
+        logger.info("forex_cycle_skipped_session", session=session_status.primary_session.value, reason=session_status.reason)
+        return {"executed": False, "reason": session_status.reason, "session": session_status.primary_session.value}
+
+    conn = _connect_db()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT setting_value FROM bot_settings WHERE setting_key='forex_trading_enabled' LIMIT 1")
+        row = cur.fetchone()
+        if row and str(row[0]).lower() != "true":
+            return {"executed": False, "reason": "forex_trading_enabled is false", "session": session_status.primary_session.value}
+
+        cur.execute("SELECT setting_value FROM bot_settings WHERE setting_key='global_live_trading_enabled' LIMIT 1")
+        live_row = cur.fetchone()
+        global_live = bool(live_row and str(live_row[0]).lower() == "true")
+
+        cur.execute(
+            "SELECT event_uid, currency, title, impact, scheduled_utc, published_utc FROM economic_events WHERE scheduled_utc >= %s ORDER BY scheduled_utc ASC LIMIT 50",
+            ((now - timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S"),),
+        )
+        events = [
+            EconomicEvent(
+                event_name=r[2],
+                currency=r[1],
+                scheduled_utc=r[4].replace(tzinfo=timezone.utc) if getattr(r[4], "tzinfo", None) is None else r[4],
+                published_utc=r[5].replace(tzinfo=timezone.utc) if r[5] is not None and getattr(r[5], "tzinfo", None) is None else r[5],
+                importance=r[3],
+            )
+            for r in cur.fetchall()
+        ]
+
+        cur.execute("SELECT symbol FROM trading_instruments WHERE market_code='forex' AND is_active=1")
+        fx_symbols = [r[0] for r in cur.fetchall()]
+
+        cal_engine = EconomicIntelligenceEngine()
+        risk_mgr = GlobalRiskManagementEngine(
+            max_total_positions=4,
+            max_forex_positions=2,
+            max_crypto_positions=2,
+            global_live_trading_enabled=global_live and settings.is_live_allowed,
+            forex_live_trading_enabled=False,
+            crypto_live_trading_enabled=False,
+        )
+        allowed_symbols: list[str] = []
+        blocked_symbols: dict[str, str] = {}
+        for sym in fx_symbols:
+            chk = cal_engine.check_entry_allowed(sym, events, now_utc=now)
+            if chk.allowed:
+                allowed_symbols.append(sym)
+            else:
+                blocked_symbols[sym] = chk.reason
+
+        logger.info(
+            "forex_cycle_evaluated",
+            session=session_status.primary_session.value,
+            allowed_count=len(allowed_symbols),
+            blocked_count=len(blocked_symbols),
+            live_locked=not risk_mgr.global_live_trading_enabled,
+        )
+        return {
+            "executed": True,
+            "session": session_status.primary_session.value,
+            "allowed_symbols": allowed_symbols,
+            "blocked_symbols": blocked_symbols,
+        }
+    except Exception as exc:
+        logger.warning("forex_cycle_non_fatal_error", error=str(exc))
+        return {"executed": False, "reason": str(exc)}
+    finally:
+        cur.close()
+        conn.close()
+
+
 async def main() -> None:
     configure_logging()
     stop_event = asyncio.Event()
@@ -625,6 +706,7 @@ async def main() -> None:
     async with httpx.AsyncClient(timeout=15.0) as http:
         while not stop_event.is_set():
             await run_autonomous_cycle(http)
+            await run_forex_cycle()
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=60.0)
             except asyncio.TimeoutError:

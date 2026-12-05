@@ -13,6 +13,9 @@ from app.core.logging import configure_logging, logger
 from app.core.security import verify_internal_auth
 from app.exchange.binance_client import BinanceSpotClient
 from app.exchange.filters import ExchangeFilter, ExchangeFilterValidator
+from app.forex.regime_and_sizing import ForexRegime
+from app.forex.sessions_and_calendar import ForexSessionEngine
+from app.forex.strategies import build_default_forex_strategies
 from app.regimes.classifier import MarketRegime
 from app.risk.engine import PortfolioState, RiskEngine
 from app.strategies.base import SignalType, StrategyDecision
@@ -328,3 +331,22 @@ async def close_testnet_position(payload: TestnetCloseRequest) -> dict:
         }
     finally:
         await client.close()
+
+
+@app.get("/internal/v1/forex/status", dependencies=[Depends(verify_internal_auth)])
+async def internal_forex_status() -> dict:
+    REQUEST_COUNT.labels(endpoint="/internal/v1/forex/status").inc()
+    session_status = ForexSessionEngine().evaluate()
+    return {
+        "forex_ready": True,
+        "live_trading_enabled": False,
+        "session": {
+            "primary": session_status.primary_session.value,
+            "active": [s.value for s in session_status.active_sessions],
+            "market_open": session_status.market_open,
+            "is_rollover": session_status.is_rollover,
+            "reason": session_status.reason,
+        },
+        "strategies": [s.name for s in build_default_forex_strategies()],
+        "regimes": [r.value for r in ForexRegime],
+    }

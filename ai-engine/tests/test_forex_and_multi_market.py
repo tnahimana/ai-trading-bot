@@ -7,10 +7,15 @@ import pandas as pd
 import pytest
 
 from app.brokers.adapters import (
+    BrokerOrderRequest,
     InstrumentSpec,
+    MarketTick,
     MarketType,
     OandaAdapter,
+    PaperTradingAdapter,
 )
+from app.core.config import settings
+from app.forex.backtester import ForexBacktestConfig, ForexBacktester
 from app.forex.multi_market_risk import (
     AdaptiveCapitalAllocationEngine,
     GlobalRiskManagementEngine,
@@ -252,6 +257,18 @@ def test_correlated_usd_exposure_and_global_2fx_2crypto_limits():
 
     oanda = OandaAdapter(practice=False)
     assert oanda.health_check()["live_enabled"] is False
+    live_res = oanda.submit_order(
+        BrokerOrderRequest(client_order_id="live-1", symbol="EUR/USD", side="BUY", order_type="market", quantity=Decimal("100"))
+    )
+    assert live_res.status == "rejected"
+    assert "live trading disabled" in live_res.message.lower()
+
+    spot_spec = InstrumentSpec("BTC/USDT", MarketType.CRYPTO, "BTC", "USDT", Decimal("0.01"), Decimal("0.01"), Decimal("1"), Decimal("0.001"), Decimal("0.001"), 2, 3, Decimal("10"), Decimal("0"), supports_short=False)
+    spot_adapter = PaperTradingAdapter(market=MarketType.CRYPTO, specs={"BTC/USDT": spot_spec})
+    spot_adapter.set_tick(MarketTick("BTC/USDT", Decimal("90000"), Decimal("90010"), datetime.now(timezone.utc)))
+    short_spot = spot_adapter.submit_order(BrokerOrderRequest("sp-1", "BTC/USDT", "SELL", "market", Decimal("0.01")))
+    assert short_spot.status == "rejected"
+    assert "short" in short_spot.message.lower()
 
 
 def test_independent_allocations_scoring_and_strategies():
@@ -284,3 +301,41 @@ def test_independent_allocations_scoring_and_strategies():
 
     sig_down = FxTrendFollowingStrategy().generate_signal("EUR/USD", down_df, ForexRegime.STRONG_BEAR)
     assert sig_down is not None and sig_down.side == "sell"
+
+
+def test_forex_backtester_and_internal_forex_status_endpoint():
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    client = TestClient(app)
+    assert client.get("/internal/v1/forex/status").status_code == 401
+    resp = client.get(
+        "/internal/v1/forex/status",
+        headers={"X-Internal-Token": settings.internal_api_token},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["forex_ready"] is True
+    assert body["live_trading_enabled"] is False
+    assert len(body["strategies"]) == 7
+
+    unit_spec = InstrumentSpec(
+        symbol="EUR/USD",
+        market=MarketType.FOREX,
+        base_currency="EUR",
+        quote_currency="USD",
+        pip_size=Decimal("0.0001"),
+        tick_size=Decimal("0.00001"),
+        contract_size=Decimal("1"),
+        min_qty=Decimal("10"),
+        qty_step=Decimal("1"),
+        price_precision=5,
+        qty_precision=2,
+        commission_bps=Decimal("0.35"),
+        financing_rate_daily=Decimal("0.00015"),
+        supports_short=True,
+    )
+    bt = ForexBacktester(ForexBacktestConfig(initial_capital_usd=1000.0, risk_per_trade_pct=0.0025))
+    metrics = bt.run(unit_spec, _trending_df("up", bars=120), FxTrendFollowingStrategy(), warmup_bars=60)
+    assert metrics.strategy_name == "fx_trend_following"
+    assert metrics.max_drawdown_pct <= 8.0

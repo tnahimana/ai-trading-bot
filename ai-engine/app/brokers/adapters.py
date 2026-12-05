@@ -6,6 +6,8 @@ from enum import Enum
 from typing import Any
 
 
+from app.core.config import settings
+
 class MarketType(str, Enum):
     CRYPTO = "crypto"
     FOREX = "forex"
@@ -132,15 +134,26 @@ class PaperTradingAdapter(BrokerAdapter):
         if order.client_order_id in self._orders:
             return self._orders[order.client_order_id]
 
+        side_upper = order.side.upper()
+        if order.quantity <= Decimal("0"):
+            res = BrokerOrderResult(order.client_order_id, "", "rejected", Decimal("0"), Decimal("0"), Decimal("0"), "Order quantity must be positive.")
+            self._orders[order.client_order_id] = res
+            return res
+
+        spec = self._specs.get(order.symbol)
+        if spec and not spec.supports_short and side_upper == "SELL":
+            res = BrokerOrderResult(order.client_order_id, "", "rejected", Decimal("0"), Decimal("0"), Decimal("0"), "Short selling not supported on spot instrument.")
+            self._orders[order.client_order_id] = res
+            return res
+
         tick = self._ticks.get(order.symbol)
         if tick is None:
             res = BrokerOrderResult(order.client_order_id, "", "rejected", Decimal("0"), Decimal("0"), Decimal("0"), "No market tick available.")
             self._orders[order.client_order_id] = res
             return res
 
-        spec = self._specs.get(order.symbol)
-        slippage_mult = Decimal("1.0002") if order.side == "BUY" else Decimal("0.9998")
-        raw_px = tick.ask if order.side == "BUY" else tick.bid
+        slippage_mult = Decimal("1.0002") if side_upper == "BUY" else Decimal("0.9998")
+        raw_px = tick.ask if side_upper == "BUY" else tick.bid
         fill_px = (raw_px * slippage_mult).quantize(Decimal("0.00001"))
         comm_rate = (spec.commission_bps / Decimal("10000")) if spec else Decimal("0.0002")
         notional = fill_px * order.quantity * (spec.contract_size if spec else Decimal("1"))
@@ -209,6 +222,19 @@ class OandaAdapter(ForexDemoAdapter):
         self.name = "oanda_practice" if practice else "oanda_live_blocked"
         self.account_id = account_id
         self.practice = practice
+
+    def submit_order(self, order: BrokerOrderRequest) -> BrokerOrderResult:
+        if not self.practice and not settings.is_live_allowed:
+            return BrokerOrderResult(
+                client_order_id=order.client_order_id,
+                broker_order_id="",
+                status="rejected",
+                filled_qty=Decimal("0"),
+                avg_fill_price=Decimal("0"),
+                commission=Decimal("0"),
+                message="Blocked: live trading disabled (practice=False).",
+            )
+        return super().submit_order(order)
 
 
 class MetaTrader5Adapter(ForexDemoAdapter):
