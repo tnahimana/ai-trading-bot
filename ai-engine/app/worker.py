@@ -963,20 +963,28 @@ async def run_nexus_bet_cycle(http: httpx.AsyncClient | None = None) -> dict[str
                                 fx = SportsFixture(uid, "football", comp_code, home_name, away_name, ko_dt, "scheduled", source="espn_public")
                                 rep = orch.analyze_match(fx, feat, odds_quote=None, now_utc=now)
                                 p = rep.probabilities
-                                best_outcome, best_prob = max(
+                                best_1x2_out, best_1x2_prob = max(
                                     [("home", p.home_win), ("draw", p.draw), ("away", p.away_win)],
                                     key=lambda x: x[1],
                                 )
-                                pred_uid = f"pred-{uid}-1x2"
-                                fair_odds = round(1.0 / max(best_prob, 0.01), 4)
-                                cur.execute(
-                                    """INSERT INTO sports_predictions
-                                       (prediction_uid, fixture_uid, competition_code, market_code, predicted_outcome, model_probability, fair_odds, bookmaker_odds, expected_value, quality_score, quality_class, version, status, created_at, updated_at)
-                                       VALUES (%s, %s, %s, '1x2', %s, %s, %s, NULL, 0, %s, %s, 1, 'active', %s, %s)
-                                       ON DUPLICATE KEY UPDATE predicted_outcome=VALUES(predicted_outcome), model_probability=VALUES(model_probability), fair_odds=VALUES(fair_odds), quality_score=VALUES(quality_score), updated_at=VALUES(updated_at)""",
-                                    (pred_uid, uid, comp_code, best_outcome, best_prob, fair_odds, float(rep.quality.score), rep.quality.classification, now_str, now_str),
-                                )
-                                predicted += 1
+                                ou_out, ou_prob = ("over_2_5", p.over_2_5) if p.over_2_5 >= p.under_2_5 else ("under_2_5", p.under_2_5)
+                                btts_out, btts_prob = ("btts_yes", p.btts_yes) if p.btts_yes >= p.btts_no else ("btts_no", p.btts_no)
+
+                                for mkt_code, out_val, out_prob in (
+                                    ("1x2", best_1x2_out, best_1x2_prob),
+                                    ("over_2_5", ou_out, ou_prob),
+                                    ("btts", btts_out, btts_prob),
+                                ):
+                                    pred_uid = f"pred-{uid}-{mkt_code}"
+                                    fair_odds = round(1.0 / max(out_prob, 0.01), 4)
+                                    cur.execute(
+                                        """INSERT INTO sports_predictions
+                                           (prediction_uid, fixture_uid, competition_code, market_code, predicted_outcome, model_probability, fair_odds, bookmaker_odds, expected_value, quality_score, quality_class, version, status, created_at, updated_at)
+                                           VALUES (%s, %s, %s, %s, %s, %s, %s, NULL, 0, %s, %s, 1, 'active', %s, %s)
+                                           ON DUPLICATE KEY UPDATE predicted_outcome=VALUES(predicted_outcome), model_probability=VALUES(model_probability), fair_odds=VALUES(fair_odds), quality_score=VALUES(quality_score), updated_at=VALUES(updated_at)""",
+                                        (pred_uid, uid, comp_code, mkt_code, out_val, out_prob, fair_odds, float(rep.quality.score), rep.quality.classification, now_str, now_str),
+                                    )
+                                    predicted += 1
                     except Exception:
                         pass
 

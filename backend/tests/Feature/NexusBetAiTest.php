@@ -68,5 +68,20 @@ class NexusBetAiTest extends TestCase
             'user_id' => $trader->id,
             'action' => 'sports_competition.toggled',
         ]);
+
+        // Seed 2 fixtures + predictions and verify Auto-Suggest Combo
+        $now = now();
+        DB::table('sports_fixtures')->insert([
+            ['fixture_uid' => 'fx-c1', 'sport_code' => 'football', 'competition_code' => 'EPL', 'home_team' => 'Arsenal', 'away_team' => 'Chelsea', 'kickoff_utc' => $now->copy()->addHours(2), 'status' => 'scheduled', 'created_at' => $now, 'updated_at' => $now],
+            ['fixture_uid' => 'fx-c2', 'sport_code' => 'football', 'competition_code' => 'PD', 'home_team' => 'Barcelona', 'away_team' => 'Sevilla', 'kickoff_utc' => $now->copy()->addHours(4), 'status' => 'scheduled', 'created_at' => $now, 'updated_at' => $now],
+        ]);
+        DB::table('sports_predictions')->insert([
+            ['prediction_uid' => 'p-c1', 'fixture_uid' => 'fx-c1', 'competition_code' => 'EPL', 'market_code' => '1x2', 'predicted_outcome' => 'home', 'model_probability' => 0.58, 'fair_odds' => 1.72, 'quality_score' => 62, 'quality_class' => 'moderate_quality', 'status' => 'active', 'created_at' => $now, 'updated_at' => $now],
+            ['prediction_uid' => 'p-c2', 'fixture_uid' => 'fx-c2', 'competition_code' => 'PD', 'market_code' => 'over_2_5', 'predicted_outcome' => 'over_2_5', 'model_probability' => 0.62, 'fair_odds' => 1.61, 'quality_score' => 64, 'quality_class' => 'moderate_quality', 'status' => 'active', 'created_at' => $now, 'updated_at' => $now],
+        ]);
+
+        Livewire::test(SportsHub::class)
+            ->call('suggestComboPredictions')
+            ->assertSet('suggestedCombo.combined_odds', 2.77);
     }
 }

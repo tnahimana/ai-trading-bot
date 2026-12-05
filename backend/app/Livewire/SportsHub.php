@@ -22,12 +22,90 @@ class SportsHub extends Component
     public float $accLeg2Prob = 0.50;
     public float $accStake = 10.00;
     public bool $accSameMatch = false;
+    public int $comboLegs = 2;
+    public array $suggestedCombo = [];
     public string $sportsDataApiKey = '';
     public string $sportsOddsApiKey = '';
 
     public function setTab(string $tab): void
     {
         $this->activeTab = $tab;
+    }
+
+    public function suggestComboPredictions(): void
+    {
+        if (! Schema::hasTable('sports_predictions') || ! Schema::hasTable('sports_fixtures')) {
+            return;
+        }
+
+        $legsNeeded = max(2, min(3, $this->comboLegs));
+        $candidates = DB::table('sports_predictions')
+            ->join('sports_fixtures', 'sports_predictions.fixture_uid', '=', 'sports_fixtures.fixture_uid')
+            ->where('sports_predictions.status', 'active')
+            ->where('sports_predictions.quality_score', '>=', 55)
+            ->orderByDesc('sports_predictions.model_probability')
+            ->orderByDesc('sports_predictions.quality_score')
+            ->select('sports_predictions.*', 'sports_fixtures.home_team', 'sports_fixtures.away_team', 'sports_fixtures.kickoff_utc')
+            ->limit(30)
+            ->get();
+
+        $picked = [];
+        $seenFixtures = [];
+        foreach ($candidates as $cand) {
+            if (in_array($cand->fixture_uid, $seenFixtures, true)) {
+                continue;
+            }
+            $odds = (float) ($cand->bookmaker_odds ?? $cand->fair_odds);
+            $prob = (float) $cand->model_probability;
+            if ($odds <= 1.01 || $prob <= 0.05) {
+                continue;
+            }
+            $seenFixtures[] = $cand->fixture_uid;
+            $picked[] = [
+                'fixture' => "{$cand->home_team} vs {$cand->away_team}",
+                'competition' => $cand->competition_code,
+                'market' => $cand->market_code,
+                'outcome' => $cand->predicted_outcome,
+                'probability' => round($prob * 100, 1),
+                'odds' => round($odds, 2),
+                'quality' => round((float) $cand->quality_score, 0),
+                'raw_prob' => $prob,
+            ];
+            if (count($picked) >= $legsNeeded) {
+                break;
+            }
+        }
+
+        if (count($picked) < 2) {
+            $this->suggestedCombo = [];
+            $this->statusMessage = 'Insufficient qualifying independent matches (need >=2) to suggest a combo.';
+            return;
+        }
+
+        $combinedOdds = 1.0;
+        $jointProb = 1.0;
+        foreach ($picked as $leg) {
+            $combinedOdds *= $leg['odds'];
+            $jointProb *= $leg['raw_prob'];
+        }
+        if (count($picked) >= 3) {
+            $jointProb *= 0.95; // conservative multi-leg variance adjustment
+        }
+
+        $this->accLeg1Odds = $picked[0]['odds'];
+        $this->accLeg1Prob = round($picked[0]['raw_prob'], 4);
+        $this->accLeg2Odds = $picked[1]['odds'];
+        $this->accLeg2Prob = round($picked[1]['raw_prob'], 4);
+        $this->accSameMatch = false;
+
+        $this->suggestedCombo = [
+            'legs' => $picked,
+            'combined_odds' => round($combinedOdds, 2),
+            'joint_prob_pct' => round($jointProb * 100, 2),
+            'loss_prob_pct' => round((1.0 - $jointProb) * 100, 2),
+            'virtual_payout' => round($this->accStake * $combinedOdds, 2),
+        ];
+        $this->statusMessage = "Generated {$legsNeeded}-leg educational combo from independent qualifying matches.";
     }
 
     public function toggleCompetition(string $code): void
@@ -107,9 +185,17 @@ class SportsHub extends Component
                 ->leftJoin('sports_fixtures', 'sports_predictions.fixture_uid', '=', 'sports_fixtures.fixture_uid')
                 ->select('sports_predictions.*', 'sports_fixtures.home_team', 'sports_fixtures.away_team', 'sports_fixtures.kickoff_utc')
                 ->orderByDesc('sports_predictions.id')
-                ->limit(25)
+                ->limit(40)
                 ->get()
             : collect();
+
+        $kigaliToday = now('Africa/Kigali')->toDateString();
+        $todaysPredictions = $predictions->filter(function ($p) use ($kigaliToday) {
+            if (! $p->kickoff_utc) {
+                return true;
+            }
+            return \Carbon\Carbon::parse($p->kickoff_utc, 'UTC')->setTimezone('Africa/Kigali')->toDateString() === $kigaliToday;
+        })->values();
         $competitions = Schema::hasTable('sports_competitions') ? DB::table('sports_competitions')->orderBy('id')->get() : collect();
         $providers = Schema::hasTable('sports_data_providers') ? DB::table('sports_data_providers')->orderBy('id')->get() : collect();
         $models = Schema::hasTable('sports_ai_models') ? DB::table('sports_ai_models')->orderBy('id')->get() : collect();
@@ -129,6 +215,8 @@ class SportsHub extends Component
             'timezone' => $timezone,
             'fixtures' => $fixtures,
             'predictions' => $predictions,
+            'todaysPredictions' => $todaysPredictions,
+            'kigaliToday' => $kigaliToday,
             'competitions' => $competitions,
             'providers' => $providers,
             'models' => $models,

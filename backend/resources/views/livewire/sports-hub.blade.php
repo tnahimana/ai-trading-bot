@@ -105,6 +105,16 @@
                 <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Theoretical EV: <span class="font-mono font-bold {{ $accEv >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">{{ number_format($accEv * 100, 2) }}%</span></div>
                 <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Virtual Payout: <span class="font-mono font-bold">${{ number_format($potentialPayout, 2) }}</span></div>
             </div>
+
+            <div class="pt-3 border-t border-slate-200 dark:border-[#1a2747] flex flex-wrap items-center gap-3">
+                <select wire:model="comboLegs" class="rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-1.5 text-xs">
+                    <option value="2">2-Leg Combo</option>
+                    <option value="3">3-Leg Combo</option>
+                </select>
+                <button wire:click="suggestComboPredictions" class="px-4 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">
+                    Auto-Suggest Combo Predictions
+                </button>
+            </div>
         </div>
     @elseif($activeTab === 'providers' || $activeTab === 'settings')
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -150,11 +160,51 @@
         </div>
     @else
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div class="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5">
-                <h2 class="text-base font-semibold mb-3">Published Analytical Predictions ({{ $predictions->count() }})</h2>
-                @if($predictions->isEmpty())
+            <div class="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 class="text-base font-semibold">
+                            {{ $activeTab === 'predictions' ? "Today's Predictions ({$kigaliToday} Africa/Kigali)" : 'Published Analytical Predictions' }}
+                            ({{ ($activeTab === 'predictions' ? $todaysPredictions : $predictions)->count() }})
+                        </h2>
+                        <p class="text-xs text-slate-400">Calibrated statistical probabilities &amp; fair odds (bookmaker odds shown only when live feed is connected)</p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                        <select wire:model="comboLegs" class="rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5 text-xs">
+                            <option value="2">2-Leg Combo</option>
+                            <option value="3">3-Leg Combo</option>
+                        </select>
+                        <button wire:click="suggestComboPredictions" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold">
+                            Auto-Suggest Combo
+                        </button>
+                    </div>
+                </div>
+
+                @if(!empty($suggestedCombo))
+                    <div class="rounded-xl border border-blue-500/30 bg-blue-500/10 p-4 space-y-2 text-xs">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span class="font-semibold text-blue-300">Suggested Educational Combo ({{ count($suggestedCombo['legs']) }} Independent Matches)</span>
+                            <span class="font-mono font-bold text-emerald-400">Combined Fair Odds: {{ $suggestedCombo['combined_odds'] }} · Joint Prob: {{ $suggestedCombo['joint_prob_pct'] }}%</span>
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
+                            @foreach($suggestedCombo['legs'] as $leg)
+                                <div class="p-2.5 rounded-lg bg-white/80 dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
+                                    <div class="font-semibold">{{ $leg['fixture'] }}</div>
+                                    <div class="text-slate-400">{{ $leg['competition'] }} · {{ strtoupper($leg['market']) }}: <span class="text-blue-400 font-semibold">{{ $leg['outcome'] }}</span></div>
+                                    <div class="font-mono mt-0.5">Prob: {{ $leg['probability'] }}% · Odds: {{ $leg['odds'] }} · Q: {{ $leg['quality'] }}/100</div>
+                                </div>
+                            @endforeach
+                        </div>
+                        <div class="text-[11px] text-amber-300">
+                            Loss probability: {{ $suggestedCombo['loss_prob_pct'] }}% · Virtual payout (${{ number_format($accStake, 0) }} stake): ${{ number_format($suggestedCombo['virtual_payout'], 2) }}. Combos carry lower win probability than singles and are not guaranteed.
+                        </div>
+                    </div>
+                @endif
+
+                @php $displayList = $activeTab === 'predictions' ? $todaysPredictions : $predictions; @endphp
+                @if($displayList->isEmpty())
                     <div class="py-8 text-center text-sm text-slate-400">
-                        No qualifying predictions published yet. Connect an authorized sports data/odds API key in Data Providers to begin synchronizing live fixtures.
+                        No qualifying predictions published for this filter yet.
                     </div>
                 @else
                     <div class="overflow-x-auto">
@@ -170,7 +220,7 @@
                                 </tr>
                             </thead>
                             <tbody class="divide-y divide-slate-200/60 dark:divide-[#1a2747]/60">
-                                @foreach($predictions as $p)
+                                @foreach($displayList as $p)
                                     <tr>
                                         <td class="py-2 pr-3 font-medium">
                                             <a href="{{ route('dashboard.sports.match', ['fixtureUid' => $p->fixture_uid]) }}" wire:navigate class="text-blue-400 hover:underline">
