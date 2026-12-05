@@ -8,8 +8,6 @@ import pytest
 
 from app.brokers.adapters import (
     BrokerOrderRequest,
-    DerivDemoAdapter,
-    ExnessMT5Adapter,
     InstrumentSpec,
     MarketTick,
     MarketType,
@@ -264,27 +262,6 @@ def test_correlated_usd_exposure_and_global_2fx_2crypto_limits():
     )
     assert live_res.status == "rejected"
     assert "live trading disabled" in live_res.message.lower()
-
-    deriv = DerivDemoAdapter(app_id="1089", demo=False)
-    assert deriv.to_deriv_symbol("EUR/USD") == "frxEURUSD"
-    deriv_live = deriv.submit_order(
-        BrokerOrderRequest(client_order_id="deriv-1", symbol="EUR/USD", side="BUY", order_type="market", quantity=Decimal("100"))
-    )
-    assert deriv_live.status == "rejected"
-    assert "live trading disabled" in deriv_live.message.lower()
-
-    exness = ExnessMT5Adapter(demo=False)
-    assert exness.to_exness_symbol("EUR/USD") == "EURUSD"
-    payload = exness.build_metaapi_trade_payload(
-        BrokerOrderRequest(client_order_id="ex-1", symbol="EUR/USD", side="BUY", order_type="market", quantity=Decimal("0.01"), stop_loss=Decimal("1.08"), take_profit=Decimal("1.09"))
-    )
-    assert payload["actionType"] == "ORDER_TYPE_BUY"
-    assert payload["symbol"] == "EURUSD"
-    exness_live = exness.submit_order(
-        BrokerOrderRequest(client_order_id="exness-1", symbol="EUR/USD", side="BUY", order_type="market", quantity=Decimal("100"))
-    )
-    assert exness_live.status == "rejected"
-    assert "live trading disabled" in exness_live.message.lower()
 
     spot_spec = InstrumentSpec("BTC/USDT", MarketType.CRYPTO, "BTC", "USDT", Decimal("0.01"), Decimal("0.01"), Decimal("1"), Decimal("0.001"), Decimal("0.001"), 2, 3, Decimal("10"), Decimal("0"), supports_short=False)
     spot_adapter = PaperTradingAdapter(market=MarketType.CRYPTO, specs={"BTC/USDT": spot_spec})

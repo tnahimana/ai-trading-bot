@@ -134,42 +134,6 @@
         </form>
     </div>
 
-    <!-- Exness MT5 Demo / MetaApi Bridge -->
-    <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] space-y-4">
-        <div class="flex items-center justify-between">
-            <div>
-                <h2 class="text-sm font-semibold">Forex Broker — Exness MT5 Demo (MetaApi Bridge)</h2>
-                <p class="text-xs text-slate-400">Encrypted MetaApi token storage for routing Demo MT5 orders (Live remains locked off)</p>
-            </div>
-            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">DEMO ONLY</span>
-        </div>
-
-        <form wire:submit="saveForexBrokerSettings" class="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-                <label class="block text-xs text-slate-400 mb-1">Exness MT5 Server</label>
-                <input type="text" wire:model="exnessServer" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-2 text-sm font-mono">
-            </div>
-            <div>
-                <label class="block text-xs text-slate-400 mb-1">Exness MT5 Login</label>
-                <input type="text" wire:model="exnessLogin" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-2 text-sm font-mono">
-            </div>
-            <div>
-                <label class="block text-xs text-slate-400 mb-1">MetaApi Account ID</label>
-                <input type="text" wire:model="metaapiAccountId" placeholder="MetaApi Account UUID" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-2 text-sm font-mono">
-            </div>
-            <div>
-                <label class="block text-xs text-slate-400 mb-1">MetaApi API Token (encrypted at rest)</label>
-                <input type="password" wire:model="metaapiToken" placeholder="Paste MetaApi auth-token" class="w-full rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-2 text-sm font-mono">
-            </div>
-            <div class="md:col-span-2">
-                <button type="submit" wire:loading.attr="disabled" wire:target="saveForexBrokerSettings"
-                        class="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium">
-                    Save Exness MT5 Demo Bridge
-                </button>
-            </div>
-        </form>
-    </div>
-
     <!-- Security Audit Log -->
     <div class="p-5 rounded-xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]" wire:poll.10s>
         <h2 class="text-sm font-semibold mb-3">Recent Security Audit Log</h2>
