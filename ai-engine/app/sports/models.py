@@ -12,6 +12,8 @@ from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, log_loss
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import StandardScaler
 
 
 @dataclass(frozen=True)
@@ -238,7 +240,7 @@ class SportsModelTrainingEngine:
         y_test = test_df[target_col].astype(int)
 
         candidates = {
-            "logistic_regression": LogisticRegression(max_iter=500),
+            "logistic_regression": make_pipeline(StandardScaler(), LogisticRegression(max_iter=1000)),
             "random_forest": RandomForestClassifier(n_estimators=120, max_depth=6, random_state=42),
             "hist_gradient_boosting": HistGradientBoostingClassifier(max_depth=4, max_iter=120, random_state=42),
         }

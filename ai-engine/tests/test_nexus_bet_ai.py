@@ -181,3 +181,31 @@ def test_internal_sports_status_endpoint():
     assert body["real_money_betting_enabled"] is False
     assert body["timezone"] == "Africa/Kigali"
     assert body["competitions_count"] == 15
+
+
+def test_sports_champion_challenger_market_guard_and_daily_report():
+    from app.sports.champion_challenger import (
+        DailyPerformanceReportGenerator,
+        MarketReliabilityGuard,
+        SportsChampionChallengerEngine,
+        SportsModelSnapshot,
+    )
+
+    guard = MarketReliabilityGuard(max_ece=0.08, require_beat_market_logloss=True)
+    ok_bad, reason_bad = guard.is_market_reliable(0.9816, 0.9550, 0.0642, 190)
+    assert ok_bad is False
+    assert "does not beat de-vigged market" in reason_bad
+
+    ok_good, _ = guard.is_market_reliable(0.9410, 0.9550, 0.0350, 190)
+    assert ok_good is True
+
+    champ = SportsModelSnapshot("dixon_coles_v1", "champion", 190, 53.7, 0.2157, 1.0005, 0.0724, -16.46, -2.50, 21.89)
+    chall_better = SportsModelSnapshot("calibrated_ensemble", "challenger", 190, 55.8, 0.2083, 0.9816, 0.0642, 0.00, 0.00, 0.00)
+    cc = SportsChampionChallengerEngine(min_samples=100)
+    dec = cc.evaluate(champ, chall_better)
+    assert dec.promote_challenger is True
+
+    report = DailyPerformanceReportGenerator.generate("2026-12-05", [champ, chall_better], market_devigged_logloss=0.9550)
+    assert report["real_money_betting_enabled"] is False
+    assert len(report["models"]) == 2
+    assert all(m["reliable_for_value_bets"] is False for m in report["models"])
