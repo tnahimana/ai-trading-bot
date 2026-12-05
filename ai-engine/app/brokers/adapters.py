@@ -244,3 +244,48 @@ class MetaTrader5Adapter(ForexDemoAdapter):
         super().__init__(specs=specs)
         self.name = "mt5_remote_worker"
         self.worker_url = worker_url
+
+
+class DerivDemoAdapter(ForexDemoAdapter):
+    """Deriv WebSocket API v3 Demo adapter (Linux/Ubuntu compatible, live disabled by default)."""
+
+    SYMBOL_MAP = {
+        "EUR/USD": "frxEURUSD",
+        "GBP/USD": "frxGBPUSD",
+        "USD/JPY": "frxUSDJPY",
+        "USD/CHF": "frxUSDCHF",
+        "AUD/USD": "frxAUDUSD",
+        "USD/CAD": "frxUSDCAD",
+        "NZD/USD": "frxNZDUSD",
+    }
+
+    def __init__(
+        self,
+        app_id: str = "1089",
+        api_token: str = "",
+        demo: bool = True,
+        specs: dict[str, InstrumentSpec] | None = None,
+    ) -> None:
+        super().__init__(specs=specs)
+        self.name = "deriv_demo" if demo else "deriv_live_blocked"
+        self.app_id = app_id
+        self.api_token = api_token
+        self.demo = demo
+        self.ws_url = f"wss://ws.derivws.com/websockets/v3?app_id={app_id}"
+
+    @classmethod
+    def to_deriv_symbol(cls, symbol: str) -> str:
+        return cls.SYMBOL_MAP.get(symbol, f"frx{symbol.replace('/', '')}")
+
+    def submit_order(self, order: BrokerOrderRequest) -> BrokerOrderResult:
+        if not self.demo and not settings.is_live_allowed:
+            return BrokerOrderResult(
+                client_order_id=order.client_order_id,
+                broker_order_id="",
+                status="rejected",
+                filled_qty=Decimal("0"),
+                avg_fill_price=Decimal("0"),
+                commission=Decimal("0"),
+                message="Blocked: live trading disabled (demo=False).",
+            )
+        return super().submit_order(order)
