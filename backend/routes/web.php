@@ -3,6 +3,8 @@
 use App\Livewire\AiIntelligenceCenter;
 use App\Livewire\AutonomousTradingCenter;
 use App\Livewire\BacktestingLab;
+use App\Livewire\EconomicCalendar;
+use App\Livewire\ForexTerminal;
 use App\Livewire\Overview;
 use App\Livewire\RiskManagementCenter;
 use App\Livewire\Settings;
@@ -38,6 +40,8 @@ Route::post('/logout', function (Request $request) {
 Route::middleware(['auth'])->group(function () {
     Route::get('/', Overview::class)->name('dashboard.overview');
     Route::get('/terminal', TradingTerminal::class)->name('dashboard.terminal');
+    Route::get('/forex', ForexTerminal::class)->name('dashboard.forex');
+    Route::get('/economic-calendar', EconomicCalendar::class)->name('dashboard.economic-calendar');
     Route::get('/autonomous', AutonomousTradingCenter::class)->name('dashboard.autonomous');
     Route::get('/ai-center', AiIntelligenceCenter::class)->name('dashboard.ai-center');
     Route::get('/strategies', StrategyManagement::class)->name('dashboard.strategies');
