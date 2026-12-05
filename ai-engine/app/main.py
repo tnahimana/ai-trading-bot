@@ -16,6 +16,8 @@ from app.exchange.filters import ExchangeFilter, ExchangeFilterValidator
 from app.forex.regime_and_sizing import ForexRegime
 from app.forex.sessions_and_calendar import ForexSessionEngine
 from app.forex.strategies import build_default_forex_strategies
+from app.nexus_alpha.schemas import NexusAlphaConfig
+from app.nexus_alpha.scoring_and_breakers import AlphaRegime
 from app.regimes.classifier import MarketRegime
 from app.risk.engine import PortfolioState, RiskEngine
 from app.strategies.base import SignalType, StrategyDecision
@@ -349,4 +351,24 @@ async def internal_forex_status() -> dict:
         },
         "strategies": [s.name for s in build_default_forex_strategies()],
         "regimes": [r.value for r in ForexRegime],
+    }
+
+
+@app.get("/internal/v1/nexus-alpha/status", dependencies=[Depends(verify_internal_auth)])
+async def internal_nexus_alpha_status() -> dict:
+    REQUEST_COUNT.labels(endpoint="/internal/v1/nexus-alpha/status").inc()
+    cfg = NexusAlphaConfig()
+    return {
+        "agent": "NEXUS ALPHA",
+        "version": "4.0.0",
+        "enabled": cfg.enabled,
+        "mode": cfg.mode,
+        "global_live_trading_enabled": False,
+        "regimes": [r.value for r in AlphaRegime],
+        "intervals": {
+            "scan_seconds": cfg.scan_interval_seconds,
+            "signal_seconds": cfg.signal_interval_seconds,
+            "risk_seconds": cfg.risk_interval_seconds,
+            "regime_seconds": cfg.regime_interval_seconds,
+        },
     }

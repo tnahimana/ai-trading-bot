@@ -32,6 +32,10 @@ from app.brokers.adapters import MarketType
 from app.forex.multi_market_risk import GlobalRiskManagementEngine, OpenPositionExposure, PortfolioCorrelationEngine
 from app.forex.sessions_and_calendar import EconomicEvent, EconomicIntelligenceEngine, ForexSessionEngine
 from app.forex.strategies import CurrencyStrengthCalculator, build_default_forex_strategies
+from app.nexus_alpha.schemas import NexusAlphaConfig
+from app.nexus_alpha.scoring_and_breakers import PersistentCircuitBreakerManager
+
+_NEXUS_ALPHA_LOCK = asyncio.Lock()
 
 
 def _connect_db():
@@ -689,6 +693,47 @@ async def run_forex_cycle() -> dict[str, object]:
         conn.close()
 
 
+async def run_nexus_alpha_cycle() -> dict[str, object]:
+    """Non-overlapping NEXUS ALPHA V4.0 heartbeat & observation/execution cycle."""
+    if _NEXUS_ALPHA_LOCK.locked():
+        return {"executed": False, "reason": "Skipped overlapping NEXUS ALPHA cycle"}
+
+    async with _NEXUS_ALPHA_LOCK:
+        now = datetime.now(timezone.utc)
+        now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+        cfg = NexusAlphaConfig()
+        conn = _connect_db()
+        cur = conn.cursor()
+        try:
+            cur.execute("SELECT setting_key, setting_value FROM bot_settings WHERE setting_key LIKE 'nexus_alpha_%'")
+            kv = {r[0]: str(r[1]) for r in cur.fetchall()}
+            enabled = kv.get("nexus_alpha_enabled", "true").lower() == "true"
+            mode = kv.get("nexus_alpha_mode", cfg.mode)
+
+            cur.execute(
+                """INSERT INTO agent_health (agent_code, status, trading_mode, last_heartbeat_at, next_scheduled_at, error_count, details, created_at, updated_at)
+                   VALUES ('nexus_alpha', %s, %s, %s, %s, 0, %s, %s, %s)
+                   ON DUPLICATE KEY UPDATE status=VALUES(status), trading_mode=VALUES(trading_mode), last_heartbeat_at=VALUES(last_heartbeat_at), next_scheduled_at=VALUES(next_scheduled_at), updated_at=VALUES(updated_at)""",
+                (
+                    "healthy" if enabled else "paused",
+                    mode,
+                    now_str,
+                    (now + timedelta(seconds=cfg.signal_interval_seconds)).strftime("%Y-%m-%d %H:%M:%S"),
+                    json.dumps({"global_live_trading_enabled": False}),
+                    now_str,
+                    now_str,
+                ),
+            )
+            conn.commit()
+            return {"executed": True, "status": "healthy" if enabled else "paused", "mode": mode}
+        except Exception as exc:
+            logger.warning("nexus_alpha_cycle_non_fatal_error", error=str(exc))
+            return {"executed": False, "reason": str(exc)}
+        finally:
+            cur.close()
+            conn.close()
+
+
 async def main() -> None:
     configure_logging()
     stop_event = asyncio.Event()
@@ -707,6 +752,7 @@ async def main() -> None:
         while not stop_event.is_set():
             await run_autonomous_cycle(http)
             await run_forex_cycle()
+            await run_nexus_alpha_cycle()
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=60.0)
             except asyncio.TimeoutError:

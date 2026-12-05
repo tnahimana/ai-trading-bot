@@ -59,3 +59,13 @@
 ## Phase 11: Performance Evaluation & Live-Trading Readiness Review
 - [x] Out-of-sample & shadow-mode performance review
 - [x] Live-trading readiness checklist verification (live trading remains locked until explicit admin approval)
+
+## Phase 12: NEXUS ALPHA Autonomous Multi-Market Agent V4.0
+- [x] Create `feature/nexus-alpha-autonomous-agent-v4` branch
+- [x] Implement 11 structured agents + `NexusAlphaOrchestrator` (`ai-engine/app/nexus_alpha/agents.py`)
+- [x] Implement `NexusAlphaDecision` 27-field schema, `MarketRegimeIntelligenceEngine` (11 states), `MultiTimeframeIntelligenceEngine`, `AlphaOpportunityScoreEngine`, `PositiveExpectancyFilter`, and `PersistentCircuitBreakerManager`
+- [x] Implement `AutonomousAlphaExecutionService` with atomic reservations, idempotency, reconciliation, HTTP 451 suspension, and `GLOBAL_LIVE_TRADING_ENABLED=false`
+- [x] Add `run_nexus_alpha_cycle()` to `worker.py` and `GET /internal/v1/nexus-alpha/status` to `main.py`
+- [x] Create 19-table migration (`2026_12_05_000012_create_nexus_alpha_tables.php`) and `NexusAlphaCenter` Livewire UI (`/nexus-alpha`)
+- [x] Verify full test suites (`19` PHPUnit tests / `139` assertions + `53` Pytest tests passing)
+- [ ] External live/demo broker credentials & macro calendar feed integration (blocked on admin credentials)

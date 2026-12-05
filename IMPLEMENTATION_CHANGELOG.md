@@ -26,3 +26,9 @@
 6. **Tests & Documentation**
    - Added [test_profitability_engines.py](file:///Users/nahimana/Documents/workspace/ai-trading-bot/ai-engine/tests/test_profitability_engines.py) (`5` new unit tests).
    - Generated all 8 required reports (`TRADING_LOSS_ANALYSIS.md`, `PROFITABILITY_IMPROVEMENT_PLAN.md`, `STRATEGY_COMPARISON.md`, `BACKTEST_RESULTS.md`, `MODEL_VALIDATION_REPORT.md`, `RISK_MANAGEMENT_REPORT.md`, `PAPER_TRADING_REPORT.md`, `IMPLEMENTATION_CHANGELOG.md`).
+
+## [2026-12-05] NEXUS ALPHA V4.0 (`feature/nexus-alpha-autonomous-agent-v4`)
+- Added `ai-engine/app/nexus_alpha/` (`schemas.py`, `scoring_and_breakers.py`, `agents.py`, `execution_service.py`) implementing 11 specialized structured agents, policy-based `NexusAlphaOrchestrator`, 11-state regime classifier, anti-lookahead MTF engine, 0–100 `AlphaOpportunityScoreEngine`, `PositiveExpectancyFilter`, persistent circuit breakers, and atomic/idempotent `AutonomousAlphaExecutionService`.
+- Added `run_nexus_alpha_cycle()` to `ai-engine/app/worker.py` and `GET /internal/v1/nexus-alpha/status` to `ai-engine/app/main.py`.
+- Added 19-table migration `backend/database/migrations/2026_12_05_000012_create_nexus_alpha_tables.php` and `NexusAlphaCenter` (`/nexus-alpha`).
+- Verified `php artisan test` (`19 passed, 139 assertions`) and `pytest -v` (`53 passed`).
