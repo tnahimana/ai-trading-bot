@@ -46,6 +46,27 @@
         @endforeach
     </div>
 
+    @if(in_array($activeTab, ['overview', 'predictions', 'matches', 'odds', 'value'], true))
+        <div class="flex flex-wrap items-center gap-2.5 p-3 rounded-2xl bg-white dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747] text-xs">
+            <select wire:model.live="filterCompetition" class="rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5">
+                <option value="all">All Competitions</option>
+                @foreach($competitions as $comp)
+                    <option value="{{ $comp->code }}">{{ $comp->name }} ({{ $comp->code }})</option>
+                @endforeach
+            </select>
+            <select wire:model.live="filterMarket" class="rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2.5 py-1.5">
+                <option value="all">All Markets</option>
+                <option value="1x2">1X2 Match Winner</option>
+                <option value="over_under_25">Over/Under 2.5</option>
+                <option value="btts">Both Teams To Score</option>
+            </select>
+            <input type="text" wire:model.live.debounce.300ms="searchTeam" placeholder="Search team name..." class="rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-3 py-1.5 min-w-[180px]">
+            @if($filterCompetition !== 'all' || $filterMarket !== 'all' || trim($searchTeam) !== '')
+                <button wire:click="resetFilters" class="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-[#111b33] hover:bg-slate-300 dark:hover:bg-[#1a2747] text-slate-300">Reset</button>
+            @endif
+        </div>
+    @endif
+
     <!-- Top KPIs -->
     <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-4">
@@ -115,20 +136,34 @@
                             <th class="py-2 pr-3">Market / Outcome</th>
                             <th class="py-2 pr-3">Model Prob</th>
                             <th class="py-2 pr-3">Fair Odds</th>
-                            <th class="py-2">Bookmaker Odds</th>
+                            <th class="py-2 pr-3">Bookmaker Odds</th>
+                            <th class="py-2">Implied / Edge</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-200/60 dark:divide-[#1a2747]/60">
                         @forelse($predictions as $p)
+                            @php
+                                $bookOdds = $p->bookmaker_odds ? (float) $p->bookmaker_odds : null;
+                                $impliedProb = ($bookOdds && $bookOdds > 1.0) ? (1.0 / $bookOdds) : null;
+                                $edge = $impliedProb !== null ? ((float) $p->model_probability - $impliedProb) : null;
+                            @endphp
                             <tr>
                                 <td class="py-2 pr-3 font-medium">{{ $p->home_team ? "{$p->home_team} vs {$p->away_team}" : $p->fixture_uid }}</td>
                                 <td class="py-2 pr-3">{{ strtoupper($p->market_code) }}: {{ $p->predicted_outcome }}</td>
                                 <td class="py-2 pr-3 font-mono">{{ number_format((float) $p->model_probability * 100, 1) }}%</td>
                                 <td class="py-2 pr-3 font-mono text-blue-400">{{ number_format((float) $p->fair_odds, 2) }}</td>
-                                <td class="py-2 font-mono text-slate-400">{{ $p->bookmaker_odds ?? 'Awaiting Odds API Key' }}</td>
+                                <td class="py-2 pr-3 font-mono text-slate-400">{{ $bookOdds ? number_format($bookOdds, 2) : 'Awaiting Odds API Key' }}</td>
+                                <td class="py-2 font-mono">
+                                    @if($impliedProb !== null)
+                                        {{ number_format($impliedProb * 100, 1) }}%
+                                        <span class="{{ $edge >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">({{ $edge >= 0 ? '+' : '' }}{{ number_format($edge * 100, 1) }}%)</span>
+                                    @else
+                                        <span class="text-slate-500">—</span>
+                                    @endif
+                                </td>
                             </tr>
                         @empty
-                            <tr><td colspan="5" class="py-8 text-center text-slate-400">No odds comparison rows available yet.</td></tr>
+                            <tr><td colspan="6" class="py-8 text-center text-slate-400">No odds comparison rows available yet.</td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -173,7 +208,14 @@
             </div>
             @if(!empty($suggestedCombo))
                 <div class="rounded-xl border border-blue-500/30 bg-blue-500/10 p-4 space-y-2 text-xs">
-                    <div class="font-semibold text-blue-300">Suggested Combo — Combined Odds: {{ $suggestedCombo['combined_odds'] }} · Joint Prob: {{ $suggestedCombo['joint_prob_pct'] }}%</div>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="font-semibold text-blue-300">Suggested Combo — Combined Odds: {{ $suggestedCombo['combined_odds'] }} · Joint Prob: {{ $suggestedCombo['joint_prob_pct'] }}%</div>
+                        @if(auth()->user()?->hasRole(\App\Enums\UserRole::ADMIN, \App\Enums\UserRole::TRADER))
+                            <button wire:click="placeSuggestedComboVirtualBet" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold">
+                                Place Virtual Combo Bet (${{ number_format($accStake, 2) }})
+                            </button>
+                        @endif
+                    </div>
                     <div class="grid grid-cols-1 md:grid-cols-3 gap-2">
                         @foreach($suggestedCombo['legs'] as $leg)
                             <div class="p-2.5 rounded-lg bg-white/80 dark:bg-[#0b1222] border border-slate-200 dark:border-[#1a2747]">
@@ -207,12 +249,26 @@
         </div>
     @elseif($activeTab === 'bankroll')
         <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5 space-y-4">
-            <h2 class="text-base font-semibold">Virtual Paper Bankroll (Real-Money Betting Disabled)</h2>
-            <div class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <h2 class="text-base font-semibold">Virtual Paper Bankroll (Real-Money Betting Disabled)</h2>
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                    @if(auth()->user()?->hasRole(\App\Enums\UserRole::ADMIN, \App\Enums\UserRole::TRADER))
+                        <button wire:click="settleVirtualBets" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold">Settle Finished Results</button>
+                        <input type="number" step="1" min="1" max="100" wire:model="customFixedStake" class="w-20 rounded-lg bg-slate-100 dark:bg-[#111b33] border border-slate-300 dark:border-[#1a2747] px-2 py-1 font-mono">
+                        <button wire:click="updateFixedStake" class="px-2.5 py-1.5 rounded-xl bg-slate-200 dark:bg-[#111b33] hover:bg-slate-300 dark:hover:bg-[#1a2747] font-semibold">Update Stake</button>
+                    @endif
+                    @if(auth()->user()?->hasRole(\App\Enums\UserRole::ADMIN))
+                        <button wire:click="resetVirtualBankroll" class="px-3 py-1.5 rounded-xl bg-rose-600/20 text-rose-400 hover:bg-rose-600/30 font-semibold">Reset Bankroll</button>
+                    @endif
+                </div>
+            </div>
+            <div class="grid grid-cols-2 md:grid-cols-6 gap-3 text-xs">
                 <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Initial: <span class="font-mono font-bold">${{ number_format((float) ($bankroll->initial_balance ?? 1000), 2) }}</span></div>
                 <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Current: <span class="font-mono font-bold">${{ number_format((float) ($bankroll->current_balance ?? 1000), 2) }}</span></div>
                 <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Total Staked: <span class="font-mono font-bold">${{ number_format((float) ($bankroll->total_staked ?? 0), 2) }}</span></div>
                 <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Fixed Stake: <span class="font-mono font-bold">${{ number_format((float) ($bankroll->fixed_stake ?? 10), 2) }}</span></div>
+                <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Win Rate: <span class="font-mono font-bold">{{ number_format($winRatePct, 1) }}%</span></div>
+                <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33]">Paper ROI: <span class="font-mono font-bold {{ $bankrollRoiPct >= 0 ? 'text-emerald-400' : 'text-rose-400' }}">{{ $bankrollRoiPct >= 0 ? '+' : '' }}{{ number_format($bankrollRoiPct, 2) }}%</span></div>
             </div>
             <div class="overflow-x-auto">
                 <table class="w-full text-xs">
@@ -244,19 +300,34 @@
     @elseif($activeTab === 'models')
         <div class="rounded-2xl border border-slate-200 dark:border-[#1a2747] bg-white dark:bg-[#0b1222] p-5 space-y-3">
             <h2 class="text-base font-semibold">Champion vs. Challenger Sports Models</h2>
-            <div class="space-y-2 text-xs">
+            <div class="space-y-3 text-xs">
                 @foreach($models as $m)
-                    <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33] flex items-center justify-between">
-                        <div>
-                            <div class="font-semibold">{{ $m->name }} <span class="font-mono text-slate-400">({{ $m->code }})</span></div>
-                            <div class="text-slate-400">Sport: {{ $m->sport_code }}</div>
+                    @php $metric = $modelMetrics->get($m->code); @endphp
+                    <div class="p-3 rounded-xl bg-slate-100/70 dark:bg-[#111b33] space-y-2">
+                        <div class="flex items-center justify-between">
+                            <div>
+                                <div class="font-semibold">{{ $m->name }} <span class="font-mono text-slate-400">({{ $m->code }})</span></div>
+                                <div class="text-slate-400">
+                                    Sport: {{ $m->sport_code }}
+                                    @if($metric)
+                                        · Brier: <span class="font-mono text-slate-200">{{ number_format((float) $metric->brier_score, 4) }}</span>
+                                        · LogLoss: <span class="font-mono text-slate-200">{{ number_format((float) $metric->log_loss, 4) }}</span>
+                                        · Accuracy: <span class="font-mono text-emerald-400">{{ number_format((float) $metric->accuracy_pct, 1) }}%</span>
+                                    @endif
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <span class="px-2 py-0.5 rounded uppercase font-semibold {{ $m->status === 'champion' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-blue-500/15 text-blue-400' }}">{{ $m->status }}</span>
+                                @if($m->status !== 'champion' && auth()->user()?->hasRole(\App\Enums\UserRole::ADMIN))
+                                    <button wire:click="setChampionModel('{{ $m->code }}')" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold">Promote</button>
+                                @endif
+                            </div>
                         </div>
-                        <div class="flex items-center gap-2">
-                            <span class="px-2 py-0.5 rounded uppercase font-semibold {{ $m->status === 'champion' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-blue-500/15 text-blue-400' }}">{{ $m->status }}</span>
-                            @if($m->status !== 'champion' && auth()->user()?->hasRole(\App\Enums\UserRole::ADMIN))
-                                <button wire:click="setChampionModel('{{ $m->code }}')" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold">Promote</button>
-                            @endif
-                        </div>
+                        @if($metric)
+                            <div class="w-full h-1.5 rounded-full bg-slate-700/50 overflow-hidden">
+                                <div class="h-full bg-emerald-500 rounded-full" style="width: {{ min(100, max(5, (float) $metric->accuracy_pct)) }}%"></div>
+                            </div>
+                        @endif
                     </div>
                 @endforeach
             </div>

@@ -127,4 +127,156 @@ class NexusBetAiTest extends TestCase
             ->call('setChampionModel', 'elo_rating_v1')
             ->assertForbidden();
     }
+
+    public function test_sports_settlement_filters_combo_bet_and_bankroll_controls(): void
+    {
+        $admin = \App\Models\User::factory()->create(['role' => \App\Enums\UserRole::ADMIN]);
+        $this->actingAs($admin);
+
+        $now = now();
+        \Illuminate\Support\Facades\DB::table('sports_fixtures')->insert([
+            [
+                'fixture_uid' => 'fx-settle-1',
+                'sport_code' => 'football',
+                'competition_code' => 'EPL',
+                'home_team' => 'Arsenal',
+                'away_team' => 'Chelsea',
+                'kickoff_utc' => $now->copy()->subHours(3),
+                'status' => 'finished',
+                'provider_source' => 'espn',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ],
+            [
+                'fixture_uid' => 'fx-open-2',
+                'sport_code' => 'football',
+                'competition_code' => 'UCL',
+                'home_team' => 'Real Madrid',
+                'away_team' => 'Bayern Munich',
+                'kickoff_utc' => $now->copy()->addHours(3),
+                'status' => 'scheduled',
+                'provider_source' => 'espn',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ],
+            [
+                'fixture_uid' => 'fx-open-3',
+                'sport_code' => 'football',
+                'competition_code' => 'LALIGA',
+                'home_team' => 'Barcelona',
+                'away_team' => 'Atletico Madrid',
+                'kickoff_utc' => $now->copy()->addHours(5),
+                'status' => 'scheduled',
+                'provider_source' => 'espn',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ],
+        ]);
+
+        \Illuminate\Support\Facades\DB::table('sports_results')->insert([
+            'fixture_uid' => 'fx-settle-1',
+            'home_goals' => 2,
+            'away_goals' => 1,
+            'final_status' => 'finished',
+            'settled_at_utc' => $now,
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        \Illuminate\Support\Facades\DB::table('sports_predictions')->insert([
+            [
+                'prediction_uid' => 'p-settle-1',
+                'fixture_uid' => 'fx-settle-1',
+                'competition_code' => 'EPL',
+                'market_code' => '1x2',
+                'predicted_outcome' => 'home',
+                'model_probability' => 0.62,
+                'fair_odds' => 1.61,
+                'bookmaker_odds' => 1.80,
+                'expected_value' => 0.116,
+                'quality_score' => 75,
+                'quality_class' => 'high_confidence',
+                'status' => 'active',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ],
+            [
+                'prediction_uid' => 'p-open-2',
+                'fixture_uid' => 'fx-open-2',
+                'competition_code' => 'UCL',
+                'market_code' => '1x2',
+                'predicted_outcome' => 'home',
+                'model_probability' => 0.58,
+                'fair_odds' => 1.72,
+                'bookmaker_odds' => 1.90,
+                'expected_value' => 0.102,
+                'quality_score' => 70,
+                'quality_class' => 'high_confidence',
+                'status' => 'active',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ],
+            [
+                'prediction_uid' => 'p-open-3',
+                'fixture_uid' => 'fx-open-3',
+                'competition_code' => 'LALIGA',
+                'market_code' => '1x2',
+                'predicted_outcome' => 'home',
+                'model_probability' => 0.60,
+                'fair_odds' => 1.67,
+                'bookmaker_odds' => 1.85,
+                'expected_value' => 0.110,
+                'quality_score' => 72,
+                'quality_class' => 'high_confidence',
+                'status' => 'active',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ],
+        ]);
+
+        $hub = Livewire::test(SportsHub::class)
+            ->call('placeVirtualBet', 'p-settle-1')
+            ->call('settleVirtualBets');
+
+        $this->assertDatabaseHas('sports_prediction_results', [
+            'prediction_uid' => 'p-settle-1',
+            'settlement_status' => 'won',
+        ]);
+        $this->assertDatabaseHas('sports_virtual_bets', [
+            'prediction_uid' => 'p-settle-1',
+            'status' => 'won',
+            'net_pnl' => 8.00,
+        ]);
+        $this->assertDatabaseHas('sports_virtual_bankrolls', [
+            'current_balance' => 1008.00,
+        ]);
+
+        $hub->set('filterCompetition', 'EPL')
+            ->set('searchTeam', 'Arsenal')
+            ->assertSee('Arsenal vs Chelsea')
+            ->call('resetFilters')
+            ->assertSet('filterCompetition', 'all')
+            ->assertSet('searchTeam', '');
+
+        $hub->call('suggestComboPredictions')
+            ->call('placeSuggestedComboVirtualBet');
+
+        $this->assertDatabaseHas('sports_virtual_bets', [
+            'stake' => 10.00,
+            'status' => 'pending',
+        ]);
+
+        $hub->set('customFixedStake', 25.00)
+            ->call('updateFixedStake');
+
+        $this->assertDatabaseHas('sports_virtual_bankrolls', [
+            'fixed_stake' => 25.00,
+        ]);
+
+        $hub->call('resetVirtualBankroll');
+        $this->assertDatabaseHas('sports_virtual_bankrolls', [
+            'current_balance' => 1000.00,
+            'total_staked' => 0.00,
+        ]);
+    }
 }
