@@ -185,6 +185,20 @@ class SentimentIntelligenceAgent:
 class QuantitativePredictionAgent:
     """5. Estimates calibrated profit probability, expected gross/net return, downside, and uncertainty."""
 
+    @staticmethod
+    def calibrate_probability(
+        raw_confidence: float,
+        historical_win_rate: Optional[float] = None,
+        sample_size: int = 0,
+    ) -> float:
+        """Shrink raw model confidence toward empirical win rate using sample-size weighting."""
+        clamped = max(0.35, min(0.78, raw_confidence))
+        if historical_win_rate is None or sample_size <= 0:
+            return round(clamped, 4)
+        emp = max(0.25, min(0.80, historical_win_rate))
+        w = min(0.65, sample_size / (sample_size + 20.0))
+        return round((1.0 - w) * clamped + w * emp, 4)
+
     def predict(
         self,
         df: pd.DataFrame,
@@ -193,21 +207,25 @@ class QuantitativePredictionAgent:
         stop_loss: float,
         take_profit: float,
         base_model_confidence: float = 0.62,
+        historical_win_rate: Optional[float] = None,
+        sample_size: int = 0,
     ) -> Dict[str, float]:
         risk_pct = abs(entry_price - stop_loss) / max(entry_price, 1e-9)
         reward_pct = abs(take_profit - entry_price) / max(entry_price, 1e-9)
         vol = float(df["close"].astype(float).pct_change().rolling(20, min_periods=2).std().iloc[-1] or 0.005)
-        p_win = max(0.35, min(0.78, base_model_confidence))
+        p_win = self.calibrate_probability(base_model_confidence, historical_win_rate, sample_size)
         p_sl = round(1.0 - p_win, 4)
         expected_gross = round((p_win * reward_pct) - (p_sl * risk_pct), 6)
+        risk_adj_expectancy_r = round(expected_gross / max(risk_pct, 1e-9), 4)
         uncertainty = round(min(0.45, max(0.08, vol * 10.0)), 4)
         return {
-            "calibrated_probability_of_profit": round(p_win, 4),
+            "calibrated_probability_of_profit": p_win,
             "expected_gross_return": expected_gross,
+            "risk_adjusted_expectancy_r": risk_adj_expectancy_r,
             "estimated_downside": round(risk_pct, 6),
             "expected_volatility": round(vol, 6),
             "probability_sl": p_sl,
-            "probability_tp": round(p_win, 4),
+            "probability_tp": p_win,
             "prediction_uncertainty": uncertainty,
         }
 
@@ -540,8 +558,10 @@ class NexusAlphaOrchestrator:
             return _hold_or_reject(action, timing.summary, regime_val)
 
         pred = self.quant_agent.predict(df, signal.side, signal.entry_price, signal.stop_loss, signal.take_profit, signal.confidence)
+        # Volatility-normalized expected return in R-multiples so FX and Crypto rank comparably
+        risk_adj_norm = min(1.0, max(0.0, pred["risk_adjusted_expectancy_r"] / 1.25))
         opp_score = AlphaOpportunityScoreEngine.score(
-            expected_return_norm=min(1.0, max(0.0, pred["expected_gross_return"] * 50.0)),
+            expected_return_norm=risk_adj_norm,
             regime_compatibility=mkt.confidence,
             trend_momentum=tech.confidence,
             entry_timing=timing.confidence,

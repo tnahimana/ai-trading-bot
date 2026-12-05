@@ -253,3 +253,28 @@ def test_internal_nexus_alpha_status_endpoint():
     assert data["agent"] == "NEXUS ALPHA"
     assert data["global_live_trading_enabled"] is False
     assert len(data["regimes"]) == 11
+
+
+def test_calibration_champion_challenger_and_daily_recommendations():
+    from app.nexus_alpha.agents import QuantitativePredictionAgent
+    from app.nexus_alpha.champion_challenger import (
+        ChampionChallengerEngine,
+        DailyRecommendationEngine,
+        StrategyPerformanceSnapshot,
+    )
+
+    # Empirical calibration shrinks raw confidence toward observed win rate
+    cal = QuantitativePredictionAgent.calibrate_probability(0.75, historical_win_rate=0.55, sample_size=20)
+    assert 0.60 <= cal <= 0.70
+
+    champ = StrategyPerformanceSnapshot("fx_swing", "champion", 13, 22.63, 2.60, 1.65, 1.16, 4.78)
+    bad_chall = StrategyPerformanceSnapshot("fx_session_breakout", "challenger_shadow", 66, -30.55, 0.61, -1.98, 4.50, 12.05)
+    good_chall = StrategyPerformanceSnapshot("fx_swing_v2", "challenger_shadow", 15, 28.00, 2.90, 1.85, 1.10, 4.50)
+
+    cc = ChampionChallengerEngine()
+    assert cc.evaluate(champ, bad_chall).promote_challenger is False
+    assert cc.evaluate(champ, good_chall).promote_challenger is True
+
+    recs = DailyRecommendationEngine.generate([champ, bad_chall], {"opportunity_score": 15}, shadow_missed_net_usd=12.0)
+    assert len(recs) >= 2
+    assert all(r.auto_apply_allowed is False for r in recs)
