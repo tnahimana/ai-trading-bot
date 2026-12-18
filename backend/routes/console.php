@@ -9,3 +9,4 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::command('sports:settle')->everyTenMinutes();
+Schedule::command('trading:prune-rejections --days=14')->dailyAt('02:30');

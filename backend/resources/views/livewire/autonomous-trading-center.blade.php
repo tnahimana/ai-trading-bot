@@ -4,10 +4,16 @@
             <h1 class="text-xl font-semibold tracking-tight">Autonomous Trading Center</h1>
             <p class="text-xs text-slate-400 mt-0.5">24/7 market opportunity discovery, entry scoring, rejection diagnostics &amp; initiation timeline</p>
         </div>
-        <button wire:click="toggleAutoTrading"
-                class="px-4 py-2 rounded-lg text-xs font-semibold transition {{ $autoEnabled ? 'bg-amber-600 hover:bg-amber-500 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white' }}">
-            {{ $autoEnabled ? 'Pause Auto Trading' : 'Start Auto Paper Trading' }}
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+            <button wire:click="togglePaperCounterTrend"
+                    class="px-3.5 py-2 rounded-lg text-xs font-semibold transition {{ $paperCounterTrendEnabled ? 'bg-blue-600/20 border border-blue-500/40 text-blue-300 hover:bg-blue-600/30' : 'bg-slate-700/40 border border-slate-600 text-slate-300 hover:bg-slate-700/60' }}">
+                Paper Counter-Trend: {{ $paperCounterTrendEnabled ? 'ON (50% Size)' : 'STRICT 1D' }}
+            </button>
+            <button wire:click="toggleAutoTrading"
+                    class="px-4 py-2 rounded-lg text-xs font-semibold transition {{ $autoEnabled ? 'bg-amber-600 hover:bg-amber-500 text-white' : 'bg-emerald-600 hover:bg-emerald-500 text-white' }}">
+                {{ $autoEnabled ? 'Pause Auto Trading' : 'Start Auto Paper Trading' }}
+            </button>
+        </div>
     </div>
 
     @if ($statusMessage)

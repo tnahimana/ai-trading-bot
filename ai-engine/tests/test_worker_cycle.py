@@ -60,5 +60,5 @@ def test_multi_strategy_backtest_gate_rejects_losing_downtrend():
         for i in range(120)
     ]
     best, results = select_best_backtested_strategy("BTC/USDT", pd.DataFrame(rows))
-    assert len(results) == 4
+    assert len(results) == 6
     assert best is None

@@ -123,6 +123,8 @@ def select_best_backtested_strategy(
         MeanReversionStrategy(),
         BreakoutStrategy(),
         AiSwingStrategy(),
+        IntelligentPullbackStrategy(),
+        RelativeStrengthMomentumStrategy(),
     ]
     cfg = BacktestConfig(
         initial_capital=Decimal("10000"),
@@ -686,9 +688,24 @@ async def run_forex_cycle(http: httpx.AsyncClient | None = None) -> dict[str, ob
                     )
                     if resp.status_code == 200:
                         res = resp.json().get("chart", {}).get("result", [{}])[0]
-                        closes = [c for c in res.get("indicators", {}).get("quote", [{}])[0].get("close", []) if c is not None]
-                        if len(closes) >= 2:
-                            last_px = float(closes[-1])
+                        quote = res.get("indicators", {}).get("quote", [{}])[0]
+                        raw_opens = quote.get("open", [])
+                        raw_highs = quote.get("high", [])
+                        raw_lows = quote.get("low", [])
+                        raw_closes = quote.get("close", [])
+                        raw_vols = quote.get("volume", [])
+                        ohlc_rows = []
+                        for idx, c in enumerate(raw_closes):
+                            if c is None:
+                                continue
+                            c_val = float(c)
+                            o_val = float(raw_opens[idx]) if idx < len(raw_opens) and raw_opens[idx] is not None else c_val
+                            h_val = float(raw_highs[idx]) if idx < len(raw_highs) and raw_highs[idx] is not None else c_val
+                            l_val = float(raw_lows[idx]) if idx < len(raw_lows) and raw_lows[idx] is not None else c_val
+                            v_val = float(raw_vols[idx]) if idx < len(raw_vols) and raw_vols[idx] is not None else 0.0
+                            ohlc_rows.append((o_val, h_val, l_val, c_val, v_val))
+                        if len(ohlc_rows) >= 2:
+                            last_px = ohlc_rows[-1][3]
                             bid = round(last_px - spr / 2.0, prec)
                             ask = round(last_px + spr / 2.0, prec)
                             pip_sz = 0.01 if "JPY" in sym else 0.0001
@@ -697,7 +714,7 @@ async def run_forex_cycle(http: httpx.AsyncClient | None = None) -> dict[str, ob
                                 "UPDATE trading_instruments SET last_bid=%s, last_ask=%s, spread_pips=%s, updated_at=%s WHERE symbol=%s",
                                 (bid, ask, spr_pips, now_str, sym),
                             )
-                            pair_frames[sym] = pd.DataFrame({"close": closes})
+                            pair_frames[sym] = pd.DataFrame(ohlc_rows, columns=["open", "high", "low", "close", "volume"])
                 except Exception:
                     pass
 
@@ -758,11 +775,36 @@ async def run_forex_cycle(http: httpx.AsyncClient | None = None) -> dict[str, ob
             else:
                 blocked_symbols[sym] = chk.reason
 
+        fx_signals_found = 0
+        if allowed_symbols and pair_frames:
+            fx_strategies = build_default_forex_strategies()
+            for sym in allowed_symbols:
+                df_fx = pair_frames.get(sym)
+                if df_fx is None or len(df_fx) < 55:
+                    continue
+                for strat in fx_strategies:
+                    try:
+                        sig = strat.evaluate(sym, df_fx)
+                    except Exception:
+                        continue
+                    if sig is not None and getattr(sig, "direction", "HOLD") in ("BUY", "SELL"):
+                        fx_signals_found += 1
+                        logger.info(
+                            "forex_paper_signal_detected",
+                            symbol=sym,
+                            strategy=getattr(strat, "code", strat.__class__.__name__),
+                            direction=sig.direction,
+                            confidence=round(float(getattr(sig, "confidence", 0.0)), 3),
+                            live_locked=True,
+                        )
+                        break
+
         logger.info(
             "forex_cycle_evaluated",
             session=session_status.primary_session.value,
             allowed_count=len(allowed_symbols),
             blocked_count=len(blocked_symbols),
+            signals_found=fx_signals_found,
             live_locked=not risk_mgr.global_live_trading_enabled,
         )
         return {
@@ -770,6 +812,7 @@ async def run_forex_cycle(http: httpx.AsyncClient | None = None) -> dict[str, ob
             "session": session_status.primary_session.value,
             "allowed_symbols": allowed_symbols,
             "blocked_symbols": blocked_symbols,
+            "signals_found": fx_signals_found,
         }
     except Exception as exc:
         logger.warning("forex_cycle_non_fatal_error", error=str(exc))

@@ -46,10 +46,42 @@ class AutonomousTradingCenter extends Component
             : 'Autonomous paper trading paused (existing positions remain monitored).';
     }
 
+    public function togglePaperCounterTrend(): void
+    {
+        $user = auth()->user();
+        if (! $user || ! $user->hasRole(UserRole::ADMIN, UserRole::TRADER)) {
+            abort(403, 'Unauthorized to control counter-trend mode.');
+        }
+
+        $current = DB::table('bot_settings')->where('setting_key', 'paper_counter_trend_enabled')->value('setting_value') ?? 'true';
+        $next = $current === 'true' ? 'false' : 'true';
+        $now = now();
+
+        DB::table('bot_settings')->updateOrInsert(
+            ['setting_key' => 'paper_counter_trend_enabled'],
+            ['setting_value' => $next, 'updated_at' => $now]
+        );
+
+        DB::table('audit_logs')->insert([
+            'user_id' => $user->id,
+            'action' => 'paper_counter_trend.toggled',
+            'target_type' => 'bot_settings',
+            'ip_address' => request()->ip(),
+            'old_values' => json_encode(['paper_counter_trend_enabled' => $current]),
+            'new_values' => json_encode(['paper_counter_trend_enabled' => $next]),
+            'created_at' => $now,
+        ]);
+
+        $this->statusMessage = $next === 'true'
+            ? 'Paper counter-trend mode enabled (50% size when 1d < EMA50 and 4h is neutral/bullish).'
+            : 'Paper counter-trend mode disabled (strict 1d EMA50 macro filter enforced).';
+    }
+
     public function render()
     {
         $tradingMode = DB::table('bot_settings')->where('setting_key', 'trading_mode')->value('setting_value') ?? 'paper';
         $autoEnabled = (DB::table('bot_settings')->where('setting_key', 'auto_trading_enabled')->value('setting_value') ?? 'true') === 'true';
+        $paperCounterTrendEnabled = (DB::table('bot_settings')->where('setting_key', 'paper_counter_trend_enabled')->value('setting_value') ?? 'true') === 'true';
         $monitoredPairs = DB::table('trading_pairs')->where('is_active', true)->count();
         $risk = DB::table('risk_settings')->where('is_active', true)->first();
 
@@ -86,6 +118,7 @@ class AutonomousTradingCenter extends Component
         return view('livewire.autonomous-trading-center', [
             'tradingMode' => $tradingMode,
             'autoEnabled' => $autoEnabled,
+            'paperCounterTrendEnabled' => $paperCounterTrendEnabled,
             'monitoredPairs' => $monitoredPairs,
             'risk' => $risk,
             'latestScan' => $latestScan,
