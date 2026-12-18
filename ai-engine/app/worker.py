@@ -239,19 +239,36 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
         btc_1h_df: pd.DataFrame | None = None
         pair_data: list[tuple[int, str, str, pd.DataFrame, pd.DataFrame]] = []
 
-        # 1. Ingest latest 1h & 15m candles, fetch 4h/1d for MTF confirmation, & classify market regimes
+        # 1. Ingest latest 1h & 15m candles, fetch & persist 4h/1d for MTF confirmation, & classify market regimes
         for pair_id, symbol, ex_symbol in pairs:
             for htf_tf, target_map in (("4h", htf_4h), ("1d", htf_1d)):
                 htf_resp = await http.get(
                     "https://data-api.binance.vision/api/v3/klines",
                     params={"symbol": ex_symbol, "interval": htf_tf, "limit": 100},
                 )
-                if htf_resp.status_code == 200 and len(htf_resp.json()) >= 55:
-                    h_raw = pd.DataFrame(
-                        [(float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])) for k in htf_resp.json()],
-                        columns=["open", "high", "low", "close", "volume"],
-                    )
-                    target_map[symbol] = compute_all_indicators(h_raw)
+                if htf_resp.status_code == 200:
+                    htf_klines = htf_resp.json()
+                    if len(htf_klines) >= 55:
+                        htf_rows = [
+                            (
+                                pair_id, htf_tf,
+                                datetime.fromtimestamp(int(k[0]) / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+                                float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5]), float(k[7]), int(k[8]),
+                            )
+                            for k in htf_klines
+                        ]
+                        cur.executemany(
+                            """INSERT INTO market_candles
+                               (trading_pair_id, timeframe, open_time, open, high, low, close, volume, quote_volume, trades_count)
+                               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                               ON DUPLICATE KEY UPDATE high=VALUES(high), low=VALUES(low), close=VALUES(close), volume=VALUES(volume)""",
+                            htf_rows,
+                        )
+                        h_raw = pd.DataFrame(
+                            [(float(k[1]), float(k[2]), float(k[3]), float(k[4]), float(k[5])) for k in htf_klines],
+                            columns=["open", "high", "low", "close", "volume"],
+                        )
+                        target_map[symbol] = compute_all_indicators(h_raw)
 
             for tf in ("1h", "15m"):
                 resp = await http.get(
@@ -500,11 +517,17 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                             rejected_records.append((sym, "scanner", regime.value, opp.score, champion_prob, 0.0, "REJECTED", RejectionCode.MARKET_REGIME_UNFAVORABLE.value, opp.reason[:250], 45.0, opp.score, now_str, now_str, now_str))
                         continue
 
+                    allow_counter_trend = (
+                        mode_str == TradingMode.PAPER.value
+                        and bot_cfg.get("paper_counter_trend_enabled", "true") == "true"
+                    )
                     mtf_ok, mtf_reason = classifier.confirm_multi_timeframe(
                         df_4h=htf_4h.get(sym),
                         df_1d=htf_1d.get(sym),
                         btc_df_1h=btc_1h_df if sym != "BTC/USDT" else None,
+                        allow_paper_counter_trend=allow_counter_trend,
                     )
+                    is_counter_trend = mtf_ok and mtf_reason.startswith("Paper counter-trend")
                     if not mtf_ok:
                         if tf == "1h":
                             rejected_records.append((sym, "mtf_filter", regime.value, opp.score, champion_prob, 0.0, "REJECTED", RejectionCode.MARKET_REGIME_UNFAVORABLE.value, mtf_reason[:250], 1.0, 0.0, now_str, now_str, now_str))
@@ -535,14 +558,14 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                         waiting_count += 1
                         rejected_records.append((sym, decision.strategy_code, regime.value, evaluated.score_result.total_score, champion_prob, float(evaluated.expectancy.expected_net_return), evaluated.state.value, RejectionCode.SIGNAL_SCORE_TOO_LOW.value, evaluated.rejection_reason[:250], 70.0, evaluated.score_result.total_score, now_str, now_str, now_str))
                     elif evaluated.state == EntryState.RISK_APPROVED:
-                        approved_candidates.append((p_id, evaluated))
+                        approved_candidates.append((p_id, evaluated, is_counter_trend))
                     else:
                         r_code = evaluated.rejection_code.value if evaluated.rejection_code else RejectionCode.SIGNAL_SCORE_TOO_LOW.value
                         rejected_records.append((sym, decision.strategy_code, regime.value, evaluated.score_result.total_score, champion_prob, float(evaluated.expectancy.expected_net_return), evaluated.state.value, r_code, evaluated.rejection_reason[:250], 70.0, evaluated.score_result.total_score, now_str, now_str, now_str))
 
                 # Prioritize top risk-adjusted candidates
                 approved_candidates.sort(key=lambda item: item[1].priority_rank, reverse=True)
-                for p_id, ev in approved_candidates:
+                for p_id, ev, is_ct in approved_candidates:
                     sym = ev.symbol
                     if sym in open_symbols:
                         continue
@@ -552,40 +575,44 @@ async def run_autonomous_cycle(http: httpx.AsyncClient) -> None:
                     if approval is None:
                         continue
 
+                    pos_qty = (approval.position_qty * Decimal("0.50")).quantize(Decimal("0.00000001")) if is_ct else approval.position_qty
                     indicators_meta = dict(decision.indicators)
                     indicators_meta["opportunity_score"] = ev.score_result.total_score
                     indicators_meta["expected_net_return"] = float(exp_res.expected_net_return)
                     indicators_meta["calibrated_prob"] = exp_res.probability_of_profit
+                    if is_ct:
+                        indicators_meta["counter_trend_paper"] = True
+                        indicators_meta["position_size_scale"] = 0.50
 
                     cur.execute("SELECT id FROM strategies WHERE code=%s LIMIT 1", (decision.strategy_code,))
                     s_row = cur.fetchone()
                     strat_id = s_row[0] if s_row else None
                     c_oid = str(uuid.uuid4())
                     fill_px = (decision.entry_price * Decimal("1.0005")).quantize(Decimal("0.00000001"))
-                    fee = (fill_px * approval.position_qty * Decimal("0.001")).quantize(Decimal("0.00000001"))
+                    fee = (fill_px * pos_qty * Decimal("0.001")).quantize(Decimal("0.00000001"))
 
                     cur.execute(
                         """INSERT INTO trading_signals
                            (idempotency_key, trading_pair_id, strategy_id, trading_mode, `signal`, market_regime, confidence, expected_net_return, estimated_downside_risk, entry_price, stop_loss_price, take_profit_price, suggested_position_size, technical_indicators, explanation, status, expires_at, created_at, updated_at)
                            VALUES (%s, %s, %s, %s, 'BUY', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'executed', %s, %s, %s)""",
-                        (c_oid, p_id, strat_id, mode_str, ev.regime.value, float(decision.confidence), float(exp_res.expected_net_return), float(exp_res.expected_downside), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(approval.position_qty), json.dumps(indicators_meta), decision.explanation, now_str, now_str, now_str),
+                        (c_oid, p_id, strat_id, mode_str, ev.regime.value, float(decision.confidence), float(exp_res.expected_net_return), float(exp_res.expected_downside), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(pos_qty), json.dumps(indicators_meta), decision.explanation, now_str, now_str, now_str),
                     )
                     sig_id = cur.lastrowid
                     cur.execute(
                         """INSERT INTO trade_orders
                            (client_order_id, exchange_order_id, exchange_account_id, trading_pair_id, trading_signal_id, trading_mode, side, order_type, status, requested_qty, filled_qty, avg_fill_price, total_fee, submitted_at, reconciled_at, created_at, updated_at)
                            VALUES (%s, %s, %s, %s, %s, %s, 'BUY', 'MARKET', 'filled', %s, %s, %s, %s, %s, %s, %s, %s)""",
-                        (c_oid, f"paper-{c_oid[:12]}", acc_id, p_id, sig_id, mode_str, float(approval.position_qty), float(approval.position_qty), float(fill_px), float(fee), now_str, now_str, now_str, now_str),
+                        (c_oid, f"paper-{c_oid[:12]}", acc_id, p_id, sig_id, mode_str, float(pos_qty), float(pos_qty), float(fill_px), float(fee), now_str, now_str, now_str, now_str),
                     )
                     cur.execute(
                         """INSERT INTO positions
                            (exchange_account_id, trading_pair_id, strategy_id, trading_mode, status, quantity, entry_price, current_price, stop_loss_price, take_profit_price, fees_paid, opened_at, created_at, updated_at)
                            VALUES (%s, %s, %s, %s, 'open', %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                        (acc_id, p_id, strat_id, mode_str, float(approval.position_qty), float(fill_px), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(fee), now_str, now_str, now_str),
+                        (acc_id, p_id, strat_id, mode_str, float(pos_qty), float(fill_px), float(fill_px), float(decision.stop_loss_price), float(decision.take_profit_price), float(fee), now_str, now_str, now_str),
                     )
                     open_symbols.append(sym)
                     entries_opened += 1
-                    logger.info("worker_backtest_gated_entry", symbol=sym, strategy=decision.strategy_code, score=ev.score_result.total_score, qty=str(approval.position_qty), price=str(fill_px))
+                    logger.info("worker_backtest_gated_entry", symbol=sym, strategy=decision.strategy_code, score=ev.score_result.total_score, qty=str(pos_qty), price=str(fill_px), counter_trend_paper=is_ct)
 
             # Persist structured rejections & scan run telemetry (non-blocking if migration pending)
             try:

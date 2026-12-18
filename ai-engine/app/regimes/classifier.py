@@ -143,14 +143,18 @@ class RegimeClassifier:
         df_4h: pd.DataFrame | None = None,
         df_1d: pd.DataFrame | None = None,
         btc_df_1h: pd.DataFrame | None = None,
+        allow_paper_counter_trend: bool = False,
     ) -> tuple[bool, str]:
         """Confirm higher-timeframe bullish/neutral alignment using completed candles only."""
+        daily_below_ema50 = False
         if df_1d is not None and len(df_1d) >= 52:
             d_bar = df_1d.iloc[-2]  # completed daily candle
             d_close = float(d_bar["close"])
             d_ema50 = float(d_bar.get("ema_50", d_close) or d_close)
             if d_close < d_ema50 * 0.985:
-                return False, "Daily (1d) completed candle is in macro downtrend below EMA50."
+                if not allow_paper_counter_trend:
+                    return False, "Daily (1d) completed candle is in macro downtrend below EMA50."
+                daily_below_ema50 = True
 
         if df_4h is not None and len(df_4h) >= 52:
             h4_bar = df_4h.iloc[-2]  # completed 4h candle
@@ -164,6 +168,9 @@ class RegimeClassifier:
             btc_reg = self.classify(btc_df_1h).regime
             if btc_reg in (MarketRegime.STRONG_BEAR, MarketRegime.ABNORMAL):
                 return False, f"BTC market direction is {btc_reg.value}; altcoin longs suspended."
+
+        if daily_below_ema50:
+            return True, "Paper counter-trend mode: 1d below EMA50, 4h structure neutral/bullish."
 
         return True, "Higher-timeframe and BTC market alignment confirmed."
 
